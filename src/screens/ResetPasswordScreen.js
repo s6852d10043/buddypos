@@ -15,6 +15,7 @@ import {
 import { supabase } from "../lib/supabase";
 import Icon from "../theme/Icon";
 import { colors, spacing, radius, fontSize, shadow } from "../theme";
+import { showAppAlert } from "../components/AppDialogHost";
 
 const getResetErrorMessageTH = (error) => {
   if (!error || !error.message) return "เกิดข้อผิดพลาด กรุณาลองใหม่อีกครั้ง";
@@ -55,14 +56,7 @@ export default function ResetPasswordScreen({ onComplete }) {
 
   const showAlert = (title, message, onPress) => {
     if (!isMountedRef.current) return;
-    if (Platform.OS === "web") {
-      alert(`${title}\n\n${message}`);
-      if (onPress) onPress();
-    } else {
-      Alert.alert(title, message, [
-        { text: "ตกลง", onPress: () => onPress && onPress() },
-      ]);
-    }
+    showAppAlert(title, message, { onPress });
   };
 
   const handleUpdatePassword = async () => {
@@ -70,10 +64,10 @@ export default function ResetPasswordScreen({ onComplete }) {
     if (!newPassword || !confirmPassword) {
       return showAlert("กรุณากรอกข้อมูล", "กรุณากรอกรหัสผ่านใหม่ให้ครบถ้วน");
     }
-    if (newPassword.length < 6) {
+    if (newPassword.length < 6 || newPassword.length > 20) {
       return showAlert(
-        "รหัสผ่านสั้นเกินไป",
-        "รหัสผ่านต้องมีความยาวอย่างน้อย 6 ตัวอักษร"
+        "ความยาวรหัสผ่านไม่ถูกต้อง",
+        "รหัสผ่านต้องมีความยาว 6–20 ตัวอักษร"
       );
     }
     if (newPassword !== confirmPassword) {
@@ -144,7 +138,7 @@ export default function ResetPasswordScreen({ onComplete }) {
             <View style={styles.headerBox}>
               <Text style={styles.title}>ตั้งรหัสผ่านใหม่</Text>
               <Text style={styles.subtitle}>
-                กำหนดรหัสผ่านใหม่ที่มีความยาวอย่างน้อย 6 ตัวอักษร
+                กำหนดรหัสผ่านใหม่ที่มีความยาว 6–20 ตัวอักษร
               </Text>
             </View>
 
@@ -164,13 +158,14 @@ export default function ResetPasswordScreen({ onComplete }) {
                   </View>
                   <TextInput
                     style={styles.textInput}
-                    placeholder="อย่างน้อย 6 ตัวอักษร"
+                    placeholder="ความยาว 6–20 ตัวอักษร"
                     placeholderTextColor={colors.textFaint}
                     value={newPassword}
                     onChangeText={setNewPassword}
                     onFocus={() => setFocusedField("new")}
                     onBlur={() => setFocusedField(null)}
                     secureTextEntry={!showPassword}
+                    maxLength={20}
                     returnKeyType="next"
                     onSubmitEditing={() => confirmRef.current?.focus()}
                   />
@@ -204,13 +199,14 @@ export default function ResetPasswordScreen({ onComplete }) {
                   <TextInput
                     ref={confirmRef}
                     style={styles.textInput}
-                    placeholder="กรอกรหัสผ่านใหม่อีกครั้ง"
+                    placeholder="กรอกรหัสผ่านใหม่อีกครั้ง (6–20 ตัวอักษร)"
                     placeholderTextColor={colors.textFaint}
                     value={confirmPassword}
                     onChangeText={setConfirmPassword}
                     onFocus={() => setFocusedField("confirm")}
                     onBlur={() => setFocusedField(null)}
                     secureTextEntry={!showPassword}
+                    maxLength={20}
                     returnKeyType="done"
                     onSubmitEditing={handleUpdatePassword}
                   />

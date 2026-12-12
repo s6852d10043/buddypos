@@ -11,6 +11,7 @@ import {
   Platform,
   ScrollView,
   Image,
+  Modal,
 } from "react-native";
 import * as WebBrowser from "expo-web-browser";
 import * as AuthSession from "expo-auth-session";
@@ -153,6 +154,12 @@ export default function LoginScreen({ role, onLoginSuccess, onBack }) {
   const [focusedField, setFocusedField] = useState(null); // 'email' | 'password' | 'confirm' | null
   const [loading, setLoading] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
+  const [alertModal, setAlertModal] = useState({
+    visible: false,
+    title: "",
+    message: "",
+    type: "error",
+  });
 
   const passwordRef = useRef(null);
   const confirmRef = useRef(null);
@@ -166,13 +173,31 @@ export default function LoginScreen({ role, onLoginSuccess, onBack }) {
     };
   }, []);
 
-  const showAlert = (title, message) => {
+  const showAlert = (title, message, type) => {
     if (!isMountedRef.current) return;
-    if (Platform.OS === "web") {
-      alert(`${title}\n\n${message}`);
-    } else {
-      Alert.alert(title, message);
+    let resolvedType = type;
+    if (!resolvedType) {
+      if (title.includes("สำเร็จ") && !title.includes("ไม่สำเร็จ")) {
+        resolvedType = "success";
+      } else if (
+        title.includes("ไม่สำเร็จ") ||
+        title.includes("ผิดพลาด") ||
+        title.includes("ไม่ถูกต้อง") ||
+        title.includes("สั้นเกินไป") ||
+        title.includes("ไม่ตรงกัน") ||
+        title.includes("Error")
+      ) {
+        resolvedType = "error";
+      } else {
+        resolvedType = "warning";
+      }
     }
+    setAlertModal({
+      visible: true,
+      title,
+      message,
+      type: resolvedType,
+    });
   };
 
   // สลับโหมดพร้อมล้างรหัสผ่านที่ค้างอยู่
@@ -233,12 +258,23 @@ export default function LoginScreen({ role, onLoginSuccess, onBack }) {
         if (isOriginSupported) {
           const rawNonce = generateRandomNonce();
           const hashedNonce = sha256Hex(rawNonce);
+          const webState = `${role === "super_admin" ? "web_admin" : "web_owner"}.${rawNonce}`;
 
-          localStorage.setItem("buddypos_google_nonce", rawNonce);
+          sessionStorage.setItem("buddypos_google_nonce", rawNonce);
+          try {
+            localStorage.setItem("buddypos_google_nonce", rawNonce);
+          } catch (e) {}
+
           if (role === "super_admin") {
-            localStorage.setItem("buddypos_google_admin", "1");
+            sessionStorage.setItem("buddypos_google_admin", "1");
+            try {
+              localStorage.setItem("buddypos_google_admin", "1");
+            } catch (e) {}
           } else {
-            localStorage.removeItem("buddypos_google_admin");
+            sessionStorage.removeItem("buddypos_google_admin");
+            try {
+              localStorage.removeItem("buddypos_google_admin");
+            } catch (e) {}
           }
 
           const redirectUri = window.location.origin;
@@ -250,6 +286,7 @@ export default function LoginScreen({ role, onLoginSuccess, onBack }) {
             `&response_type=id_token` +
             `&scope=${encodeURIComponent("openid email profile")}` +
             `&nonce=${encodeURIComponent(hashedNonce)}` +
+            `&state=${encodeURIComponent(webState)}` +
             `&prompt=select_account`;
 
           window.location.assign(googleAuthUrl);
@@ -381,10 +418,10 @@ export default function LoginScreen({ role, onLoginSuccess, onBack }) {
         "กรุณาตรวจสอบรูปแบบอีเมลของคุณ เช่น name@example.com"
       );
     }
-    if (password.length < 6) {
+    if (password.length < 6 || password.length > 20) {
       return showAlert(
-        "รหัสผ่านสั้นเกินไป",
-        "รหัสผ่านต้องมีความยาวอย่างน้อย 6 ตัวอักษร"
+        "ความยาวรหัสผ่านไม่ถูกต้อง",
+        "รหัสผ่านต้องมีความยาว 6–20 ตัวอักษร"
       );
     }
     if (password !== confirmPassword) {
@@ -463,7 +500,10 @@ export default function LoginScreen({ role, onLoginSuccess, onBack }) {
 
       let redirectUrl = "";
       if (Platform.OS === "web") {
-        redirectUrl = window.location.origin;
+        redirectUrl =
+          role === "super_admin"
+            ? `${window.location.origin}/admin`
+            : window.location.origin;
       } else {
         redirectUrl = AuthSession.makeRedirectUri({
           scheme: "buddypos",
@@ -505,11 +545,12 @@ export default function LoginScreen({ role, onLoginSuccess, onBack }) {
   const isEmailFocused = focusedField === "email";
   const isPassFocused = focusedField === "password";
   const isConfirmFocused = focusedField === "confirm";
+  const isAdminPortal = role === "super_admin";
 
   return (
-    <View style={styles.root}>
-      {/* แถบด้านบนสำหรับวางปุ่มย้อนกลับไว้มุมซ้ายบน (ซ่อนในโหมดเว็บแอดมินแยก) */}
-      {onBack && role !== "super_admin" ? (
+    <View style={[styles.root, isAdminPortal && styles.adminRoot]}>
+      {/* แถบด้านบนสำหรับปุ่มย้อนกลับในโหมดปกติ (ซ่อนในโหมดเว็บแอดมินแยก) */}
+      {!isAdminPortal && onBack ? (
         <View style={styles.topBar}>
           <TouchableOpacity
             style={styles.topLeftBackBtn}
@@ -521,44 +562,54 @@ export default function LoginScreen({ role, onLoginSuccess, onBack }) {
           </TouchableOpacity>
         </View>
       ) : (
-        <View style={{ height: 24 }} />
+        <View style={{ height: 12 }} />
       )}
 
       <ScrollView
         style={styles.container}
         contentContainerStyle={styles.scrollCenter}
         keyboardShouldPersistTaps="handled"
+        showsVerticalScrollIndicator={false}
       >
-        <View style={styles.inner}>
-          {/* ส่วนหัวโลโก้เหมือนหน้า RoleSelectScreen */}
-          <View style={styles.brandHeader}>
-            <View style={styles.brandLogoBox}>
-              <Image
-                source={require("../../assets/icon.png")}
-                style={styles.brandLogoImg}
-                resizeMode="cover"
-              />
+        <View style={[styles.inner, isAdminPortal && { maxWidth: 420 }]}>
+          {/* ส่วนหัวโลโก้ แยกดีไซน์ชัดเจนระหว่าง Admin Portal กับแอปหน้าร้าน */}
+          <View style={[styles.brandHeader, isAdminPortal && { marginBottom: 14 }]}>
+            <View style={[styles.brandLogoWrap, isAdminPortal && { marginBottom: 8 }]}>
+              <View style={[styles.brandLogoBox, isAdminPortal && styles.adminLogoBox]}>
+                <Image
+                  source={require("../../assets/icon.png")}
+                  style={styles.brandLogoImg}
+                  resizeMode="cover"
+                />
+              </View>
+              {isAdminPortal && (
+                <View style={styles.adminCornerBadge}>
+                  <Icon name="shield-checkmark" size={13} color="#FFFFFF" />
+                </View>
+              )}
             </View>
-            <Text style={styles.brandTitle}>
-              {role === "super_admin" ? "BuddyPOS Admin" : "BuddyPOS"}
+
+            {isAdminPortal && (
+              <View style={styles.adminRoleTag}>
+                <Icon name="terminal-outline" size={12} color="#047857" />
+                <Text style={styles.adminRoleTagText}>SUPER ADMIN WEB CONSOLE</Text>
+              </View>
+            )}
+
+            <Text style={[styles.brandTitle, isAdminPortal && styles.adminBrandTitle]}>
+              {isAdminPortal ? "BuddyPOS Admin Portal" : "BuddyPOS"}
             </Text>
-            <Text style={styles.brandSub}>
-              {role === "super_admin"
-                ? "เว็บระบบผู้ดูแลระบบกลางแยกเฉพาะ (Super Admin Web Portal)"
+            <Text style={[styles.brandSub, isAdminPortal && styles.adminBrandSub]}>
+              {isAdminPortal
+                ? "ศูนย์ควบคุมการอนุมัติร้านค้าใหม่และตรวจสอบภาพรวมระบบกลาง"
                 : "ระบบจัดการร้านอาหารสำหรับเจ้าของร้าน"}
             </Text>
           </View>
 
           {/* การ์ดฟอร์ม */}
-          <View style={styles.card}>
-            {role === "super_admin" && mode !== "forgot" ? (
-              <View style={styles.forgotHeaderBox}>
-                <Text style={styles.forgotHeaderTitle}>เข้าสู่ระบบผู้ดูแลระบบกลาง</Text>
-                <Text style={styles.forgotHeaderSub}>
-                  เฉพาะบัญชีที่ได้รับสิทธิ์ Super Admin เท่านั้น
-                </Text>
-              </View>
-            ) : mode !== "forgot" ? (
+          <View style={[styles.card, isAdminPortal && styles.adminCard]}>
+            {isAdminPortal && <View style={styles.adminCardAccentBar} />}
+            {isAdminPortal && mode !== "forgot" ? null : mode !== "forgot" ? (
               <View style={styles.segmentedBar}>
                 <TouchableOpacity
                   style={[styles.segmentBtn, mode === "login" && styles.segmentBtnActive]}
@@ -656,13 +707,14 @@ export default function LoginScreen({ role, onLoginSuccess, onBack }) {
                     <TextInput
                       ref={passwordRef}
                       style={styles.textInput}
-                      placeholder="กรอกรหัสผ่านของคุณ"
+                      placeholder={mode === "register" ? "ตั้งรหัสผ่าน 6–20 ตัวอักษร" : "กรอกรหัสผ่านของคุณ (สูงสุด 20 ตัวอักษร)"}
                       placeholderTextColor={colors.textFaint}
                       value={password}
                       onChangeText={setPassword}
                       onFocus={() => setFocusedField("password")}
                       onBlur={() => setFocusedField(null)}
                       secureTextEntry={!showPassword}
+                      maxLength={20}
                       returnKeyType={mode === "register" ? "next" : "done"}
                       onSubmitEditing={() => {
                         if (mode === "register") {
@@ -704,13 +756,14 @@ export default function LoginScreen({ role, onLoginSuccess, onBack }) {
                     <TextInput
                       ref={confirmRef}
                       style={styles.textInput}
-                      placeholder="กรอกรหัสผ่านซ้ำอีกครั้ง"
+                      placeholder="กรอกรหัสผ่านซ้ำอีกครั้ง (6–20 ตัวอักษร)"
                       placeholderTextColor={colors.textFaint}
                       value={confirmPassword}
                       onChangeText={setConfirmPassword}
                       onFocus={() => setFocusedField("confirm")}
                       onBlur={() => setFocusedField(null)}
                       secureTextEntry={!showPassword}
+                      maxLength={20}
                       returnKeyType="done"
                       onSubmitEditing={handleRegister}
                     />
@@ -720,7 +773,7 @@ export default function LoginScreen({ role, onLoginSuccess, onBack }) {
 
               {/* ปุ่มหลัก */}
               <TouchableOpacity
-                style={styles.submitBtn}
+                style={[styles.submitBtn, isAdminPortal && styles.adminSubmitBtn]}
                 onPress={onSubmitMain}
                 disabled={loading || googleLoading}
                 activeOpacity={0.85}
@@ -728,11 +781,16 @@ export default function LoginScreen({ role, onLoginSuccess, onBack }) {
                 {loading ? (
                   <ActivityIndicator color="#FFFFFF" />
                 ) : (
-                  <Text style={styles.submitBtnText}>
-                    {mode === "login" && "เข้าสู่ระบบ"}
-                    {mode === "register" && "สร้างบัญชีเจ้าของร้าน"}
-                    {mode === "forgot" && "ส่งลิงก์ตั้งรหัสผ่านใหม่"}
-                  </Text>
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                    {isAdminPortal && mode === "login" && (
+                      <Icon name="shield-checkmark-outline" size={18} color="#FFFFFF" />
+                    )}
+                    <Text style={styles.submitBtnText}>
+                      {mode === "login" && (isAdminPortal ? "เข้าสู่ระบบผู้ดูแลระบบ (Super Admin)" : "เข้าสู่ระบบ")}
+                      {mode === "register" && "สร้างบัญชีเจ้าของร้าน"}
+                      {mode === "forgot" && "ส่งลิงก์ตั้งรหัสผ่านใหม่"}
+                    </Text>
+                  </View>
                 )}
               </TouchableOpacity>
 
@@ -772,6 +830,59 @@ export default function LoginScreen({ role, onLoginSuccess, onBack }) {
           </View>
         </View>
       </ScrollView>
+
+      {/* Custom Alert Popup Modal */}
+      <Modal
+        visible={alertModal.visible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setAlertModal((prev) => ({ ...prev, visible: false }))}
+      >
+        <View style={styles.alertOverlay}>
+          <View style={styles.alertCard}>
+            <View
+              style={[
+                styles.alertIconCircle,
+                alertModal.type === "success"
+                  ? styles.alertIconSuccess
+                  : alertModal.type === "warning"
+                  ? styles.alertIconWarning
+                  : styles.alertIconError,
+              ]}
+            >
+              <Icon
+                name={
+                  alertModal.type === "success"
+                    ? "checkmark-circle"
+                    : alertModal.type === "warning"
+                    ? "alert-circle"
+                    : "close-circle"
+                }
+                size={30}
+                color={
+                  alertModal.type === "success"
+                    ? colors.success
+                    : alertModal.type === "warning"
+                    ? colors.warning
+                    : colors.danger
+                }
+              />
+            </View>
+            <Text style={styles.alertTitle}>{alertModal.title}</Text>
+            <Text style={styles.alertMessage}>{alertModal.message}</Text>
+            <TouchableOpacity
+              style={[
+                styles.alertBtn,
+                isAdminPortal && { backgroundColor: "#0F172A" },
+              ]}
+              onPress={() => setAlertModal((prev) => ({ ...prev, visible: false }))}
+              activeOpacity={0.85}
+            >
+              <Text style={styles.alertBtnText}>ตกลง</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
     </View>
   );
 }
@@ -780,6 +891,182 @@ const styles = StyleSheet.create({
   root: {
     flex: 1,
     backgroundColor: colors.bg,
+  },
+  adminRoot: {
+    backgroundColor: "#F1F5F9",
+  },
+  adminTopBar: {
+    width: "100%",
+    backgroundColor: "#0F172A",
+    borderBottomWidth: 1,
+    borderBottomColor: "#1E293B",
+    paddingVertical: 8,
+    paddingHorizontal: spacing.xl,
+    alignItems: "center",
+  },
+  adminTopBarInner: {
+    width: "100%",
+    maxWidth: 1080,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+  },
+  adminTopBrandRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+  },
+  adminTopShield: {
+    width: 24,
+    height: 24,
+    borderRadius: 6,
+    backgroundColor: "rgba(16, 185, 129, 0.15)",
+    borderWidth: 1,
+    borderColor: "rgba(16, 185, 129, 0.35)",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  adminTopTitle: {
+    color: "#F8FAFC",
+    fontSize: 12,
+    fontWeight: "800",
+    letterSpacing: 0.8,
+  },
+  adminSecurityPill: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    backgroundColor: "rgba(16, 185, 129, 0.12)",
+    borderWidth: 1,
+    borderColor: "rgba(52, 211, 153, 0.3)",
+    paddingHorizontal: 10,
+    paddingVertical: 3,
+    borderRadius: 999,
+  },
+  adminSecurityPillText: {
+    color: "#34D399",
+    fontSize: 11,
+    fontWeight: "700",
+  },
+  brandLogoWrap: {
+    position: "relative",
+    marginBottom: 8,
+  },
+  adminLogoBox: {
+    width: 46,
+    height: 46,
+    borderRadius: 13,
+    marginBottom: 0,
+    borderWidth: 2,
+    borderColor: "#0F172A",
+  },
+  adminCornerBadge: {
+    position: "absolute",
+    bottom: -3,
+    right: -5,
+    width: 20,
+    height: 20,
+    borderRadius: 10,
+    backgroundColor: "#0F172A",
+    borderWidth: 2,
+    borderColor: "#FFFFFF",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  adminRoleTag: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    backgroundColor: "#D1FAE5",
+    borderWidth: 1,
+    borderColor: "#6EE7B7",
+    paddingHorizontal: 10,
+    paddingVertical: 2,
+    borderRadius: 999,
+    marginBottom: 2,
+  },
+  adminRoleTagText: {
+    fontSize: 10,
+    fontWeight: "800",
+    color: "#065F46",
+    letterSpacing: 0.6,
+  },
+  adminBrandTitle: {
+    color: "#0F172A",
+    fontSize: 20,
+  },
+  adminBrandSub: {
+    color: "#475569",
+    fontSize: 12,
+    maxWidth: 380,
+    lineHeight: 16,
+    marginTop: 1,
+  },
+  adminCard: {
+    position: "relative",
+    overflow: "hidden",
+    borderColor: "#CBD5E1",
+    paddingTop: 16,
+    paddingBottom: 14,
+    paddingHorizontal: 20,
+  },
+  adminCardAccentBar: {
+    position: "absolute",
+    top: 0,
+    left: 0,
+    right: 0,
+    height: 4,
+    backgroundColor: "#0F172A",
+  },
+  adminCardHeaderBox: {
+    marginBottom: 12,
+  },
+  adminCardHeaderTop: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    marginBottom: 8,
+  },
+  adminHeaderIconCircle: {
+    width: 36,
+    height: 36,
+    borderRadius: 10,
+    backgroundColor: "#ECFDF5",
+    borderWidth: 1,
+    borderColor: "#A7F3D0",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  adminCardHeaderTitle: {
+    fontSize: 16,
+    fontWeight: "800",
+    color: "#0F172A",
+  },
+  adminCardHeaderSub: {
+    fontSize: 11.5,
+    color: "#64748B",
+    marginTop: 1,
+    lineHeight: 15,
+  },
+  adminNoticeStrip: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    backgroundColor: "#F0FDF4",
+    borderWidth: 1,
+    borderColor: "#BBF7D0",
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+  },
+  adminNoticeStripText: {
+    flex: 1,
+    fontSize: 11.5,
+    fontWeight: "600",
+    color: "#166534",
+  },
+  adminSubmitBtn: {
+    backgroundColor: "#0F172A",
   },
   topBar: {
     width: "100%",
@@ -814,8 +1101,8 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     alignItems: "center",
     paddingHorizontal: spacing.xl,
-    paddingTop: 8,
-    paddingBottom: 48,
+    paddingTop: 6,
+    paddingBottom: 14,
   },
   inner: {
     width: "100%",
@@ -826,17 +1113,17 @@ const styles = StyleSheet.create({
   /* ส่วนหัวโลโก้เหมือน RoleSelectScreen */
   brandHeader: {
     alignItems: "center",
-    marginBottom: 28,
+    marginBottom: 14,
   },
   brandLogoBox: {
-    width: 76,
-    height: 76,
-    borderRadius: 20,
+    width: 60,
+    height: 60,
+    borderRadius: 16,
     backgroundColor: colors.primary,
     justifyContent: "center",
     alignItems: "center",
     overflow: "hidden",
-    marginBottom: 16,
+    marginBottom: 10,
     ...shadow.raised,
   },
   brandLogoImg: {
@@ -844,16 +1131,16 @@ const styles = StyleSheet.create({
     height: "100%",
   },
   brandTitle: {
-    fontSize: 30,
+    fontSize: 24,
     fontWeight: "800",
     color: colors.text,
     letterSpacing: -0.4,
     textAlign: "center",
   },
   brandSub: {
-    fontSize: 15,
+    fontSize: 13.5,
     color: colors.textMuted,
-    marginTop: 6,
+    marginTop: 4,
     textAlign: "center",
   },
 
@@ -861,9 +1148,9 @@ const styles = StyleSheet.create({
   card: {
     width: "100%",
     backgroundColor: colors.surface,
-    borderRadius: 20,
-    paddingVertical: 28,
-    paddingHorizontal: 26,
+    borderRadius: 18,
+    paddingVertical: 20,
+    paddingHorizontal: 22,
     borderWidth: 1,
     borderColor: colors.border,
     ...shadow.card,
@@ -875,13 +1162,13 @@ const styles = StyleSheet.create({
     backgroundColor: colors.surfaceSubtle,
     padding: 4,
     borderRadius: 12,
-    marginBottom: 24,
+    marginBottom: 16,
     borderWidth: 1,
     borderColor: colors.border,
   },
   segmentBtn: {
     flex: 1,
-    paddingVertical: 10,
+    paddingVertical: 8,
     borderRadius: 9,
     alignItems: "center",
   },
@@ -890,7 +1177,7 @@ const styles = StyleSheet.create({
     ...shadow.sm,
   },
   segmentText: {
-    fontSize: 14,
+    fontSize: 13.5,
     fontWeight: "600",
     color: colors.textMuted,
   },
@@ -901,17 +1188,17 @@ const styles = StyleSheet.create({
 
   forgotHeaderBox: {
     alignItems: "center",
-    marginBottom: 22,
+    marginBottom: 14,
   },
   forgotHeaderTitle: {
-    fontSize: 20,
+    fontSize: 18,
     fontWeight: "700",
     color: colors.text,
   },
   forgotHeaderSub: {
-    fontSize: 13,
+    fontSize: 12.5,
     color: colors.textMuted,
-    marginTop: 4,
+    marginTop: 3,
   },
 
   /* ส่วนของ Input ดีไซน์ใหม่ */
@@ -919,37 +1206,37 @@ const styles = StyleSheet.create({
     width: "100%",
   },
   fieldGroup: {
-    marginBottom: 18,
+    marginBottom: 12,
   },
   labelRow: {
     flexDirection: "row",
     justifyContent: "space-between",
     alignItems: "center",
-    marginBottom: 8,
+    marginBottom: 5,
   },
   fieldLabel: {
-    fontSize: 13,
+    fontSize: 12.5,
     fontWeight: "700",
     color: colors.textSecondary,
-    marginBottom: 8,
+    marginBottom: 5,
   },
   fieldLabelFocused: {
     color: colors.primary,
   },
   forgotInlineText: {
-    fontSize: 13,
+    fontSize: 12.5,
     fontWeight: "600",
     color: colors.primary,
   },
   inputBox: {
     flexDirection: "row",
     alignItems: "center",
-    height: 52,
+    height: 44,
     backgroundColor: "#F8FAFC",
     borderWidth: 1.5,
     borderColor: colors.border,
-    borderRadius: 14,
-    paddingHorizontal: 10,
+    borderRadius: 12,
+    paddingHorizontal: 8,
   },
   inputBoxFocused: {
     backgroundColor: "#FFFFFF",
@@ -962,15 +1249,15 @@ const styles = StyleSheet.create({
     }),
   },
   iconBadge: {
-    width: 34,
-    height: 34,
-    borderRadius: 9,
+    width: 30,
+    height: 30,
+    borderRadius: 8,
     backgroundColor: "#FFFFFF",
     borderWidth: 1,
     borderColor: colors.borderLight,
     justifyContent: "center",
     alignItems: "center",
-    marginRight: 10,
+    marginRight: 8,
   },
   iconBadgeFocused: {
     backgroundColor: colors.primarySoft,
@@ -979,7 +1266,7 @@ const styles = StyleSheet.create({
   textInput: {
     flex: 1,
     height: "100%",
-    fontSize: 15,
+    fontSize: 14,
     fontWeight: "500",
     color: colors.text,
     ...Platform.select({
@@ -994,32 +1281,32 @@ const styles = StyleSheet.create({
     paddingVertical: 6,
   },
   eyeTouch: {
-    width: 34,
-    height: 34,
-    borderRadius: 9,
+    width: 30,
+    height: 30,
+    borderRadius: 8,
     justifyContent: "center",
     alignItems: "center",
   },
 
   /* ปุ่มกด */
   submitBtn: {
-    height: 52,
+    height: 44,
     backgroundColor: colors.primary,
-    borderRadius: 14,
+    borderRadius: 12,
     alignItems: "center",
     justifyContent: "center",
-    marginTop: 6,
+    marginTop: 4,
     ...shadow.sm,
   },
   submitBtnText: {
     color: "#FFFFFF",
-    fontSize: 16,
+    fontSize: 14.5,
     fontWeight: "700",
   },
   orRow: {
     flexDirection: "row",
     alignItems: "center",
-    marginVertical: 20,
+    marginVertical: 12,
   },
   orLine: {
     flex: 1,
@@ -1027,17 +1314,17 @@ const styles = StyleSheet.create({
     backgroundColor: colors.border,
   },
   orText: {
-    marginHorizontal: 12,
-    fontSize: 12,
+    marginHorizontal: 10,
+    fontSize: 11.5,
     color: colors.textFaint,
     fontWeight: "500",
   },
   googleBtn: {
-    height: 50,
+    height: 44,
     backgroundColor: "#FFFFFF",
     borderWidth: 1.5,
     borderColor: colors.border,
-    borderRadius: 14,
+    borderRadius: 12,
     alignItems: "center",
     justifyContent: "center",
   },
@@ -1059,5 +1346,67 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontWeight: "600",
     color: colors.primary,
+  },
+  alertOverlay: {
+    flex: 1,
+    backgroundColor: "rgba(15, 23, 42, 0.55)",
+    justifyContent: "center",
+    alignItems: "center",
+    padding: 24,
+  },
+  alertCard: {
+    width: "100%",
+    maxWidth: 360,
+    backgroundColor: "#FFFFFF",
+    borderRadius: 20,
+    padding: 24,
+    alignItems: "center",
+    borderWidth: 1,
+    borderColor: colors.border,
+    ...shadow.raised,
+  },
+  alertIconCircle: {
+    width: 56,
+    height: 56,
+    borderRadius: 28,
+    alignItems: "center",
+    justifyContent: "center",
+    marginBottom: 14,
+  },
+  alertIconError: {
+    backgroundColor: colors.dangerSoft,
+  },
+  alertIconSuccess: {
+    backgroundColor: colors.successSoft,
+  },
+  alertIconWarning: {
+    backgroundColor: colors.warningSoft,
+  },
+  alertTitle: {
+    fontSize: 17,
+    fontWeight: "800",
+    color: colors.text,
+    textAlign: "center",
+    marginBottom: 6,
+  },
+  alertMessage: {
+    fontSize: 13.5,
+    color: colors.textSecondary,
+    textAlign: "center",
+    lineHeight: 20,
+    marginBottom: 20,
+  },
+  alertBtn: {
+    width: "100%",
+    height: 44,
+    backgroundColor: colors.primary,
+    borderRadius: 12,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  alertBtnText: {
+    color: "#FFFFFF",
+    fontSize: 14.5,
+    fontWeight: "700",
   },
 });

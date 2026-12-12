@@ -20,11 +20,25 @@ import QRCode from 'react-native-qrcode-svg';
 import { supabase } from '../lib/supabase';
 import Icon from '../theme/Icon';
 import { colors, spacing, radius, fontSize, shadow } from '../theme';
+import { showAppAlert } from '../components/AppDialogHost';
+import MenuOptionPickerModal from '../components/MenuOptionPickerModal';
+import SupportChatModal from '../components/SupportChatModal';
 import {
   generatePromptPayPayload,
   formatPromptPayDisplay,
   calculateBillBreakdown,
+  formatBaht,
 } from '../utils/promptpay';
+import {
+  getSavedBluetoothPrinter,
+  saveBluetoothPrinter,
+  scanBluetoothPrinters,
+  printReceiptViaBluetooth,
+} from '../utils/bluetoothPrinter';
+import {
+  printThermalReceiptWeb,
+  downloadReceiptPngWeb,
+} from '../utils/receiptImage';
 
 // Helper: เสียงกระดิ่งและสั่นแจ้งเตือนเมื่อมีออเดอร์ใหม่เข้าครัว
 const playChimeSound = () => {
@@ -80,6 +94,7 @@ export default function StaffMainScreen({ store, onBack }) {
   const restaurantName = store?.restaurantName || store?.name || 'ร้านค้าของคุณ';
   const staffRole = store?.staffRole === 'kitchen' ? 'kitchen' : 'cashier';
   const isKitchenRole = staffRole === 'kitchen';
+  const [supportChatVisible, setSupportChatVisible] = useState(false);
   const isCashierRole = staffRole === 'cashier';
 
   // แท็บหลักของพนักงาน: แยกตามสิทธิ์ ('kitchen' สำหรับพนักงานครัว | 'cashier', 'take_order', 'tables' สำหรับแคชเชียร์)
@@ -92,23 +107,63 @@ export default function StaffMainScreen({ store, onBack }) {
   // ข้อมูลหลัก
   const [tables, setTables] = useState([]);
   const [menus, setMenus] = useState([]);
+  const [allMenus, setAllMenus] = useState([]);
   const [orders, setOrders] = useState([]);
   const [loading, setLoading] = useState(true);
+
+  // โมดอลจัดการเมนูหมด (86) สำหรับพนักงานครัวและแคชเชียร์
+  const [menu86ModalVisible, setMenu86ModalVisible] = useState(false);
+  const [menu86Search, setMenu86Search] = useState('');
+  const [togglingMenuId, setTogglingMenuId] = useState(null);
+
+  // โมดอลยกเลิกรายการอาหารรายจาน (Void Item)
+  const [voidItemTarget, setVoidItemTarget] = useState(null);
+  const [voidReasonInput, setVoidReasonInput] = useState('');
+  const [voidingItem, setVoidingItem] = useState(false);
+
+  // ระบบเครื่องพิมพ์ Bluetooth (Android / iOS)
+  const [btModalVisible, setBtModalVisible] = useState(false);
+  const [btDevices, setBtDevices] = useState([]);
+  const [btScanning, setBtScanning] = useState(false);
+  const [btPrinting, setBtPrinting] = useState(false);
+  const [savedBtPrinter, setSavedBtPrinter] = useState(null);
+  const [btStatusMsg, setBtStatusMsg] = useState('');
+  const [openingTableId, setOpeningTableId] = useState(null);
+
+  useEffect(() => {
+    if (Platform.OS !== 'web') {
+      getSavedBluetoothPrinter().then((dev) => {
+        if (isMountedRef.current && dev) setSavedBtPrinter(dev);
+      });
+    }
+  }, []);
   const [soundEnabled, setSoundEnabled] = useState(true);
+  const soundEnabledRef = useRef(true);
+
+  useEffect(() => {
+    soundEnabledRef.current = soundEnabled;
+  }, [soundEnabled]);
 
   // ตัวกรองห้องครัว: 'all' | 'pending' | 'cooking'
   const [kitchenFilter, setKitchenFilter] = useState('all');
 
-  // แท็บย่อยของหน้าแคชเชียร์: 'serve' (1. รอเสิร์ฟ) | 'billing' (2. คิดเงิน)
+  // แท็บย่อยของหน้าแคชเชียร์: 'serve' (1. รอเสิร์ฟ) | 'billing' (2. คิดเงิน) | 'history' (3. ประวัติบิล)
   const [cashierSubTab, setCashierSubTab] = useState('serve');
+  const [paidBills, setPaidBills] = useState([]);
+  const [loadingPaidBills, setLoadingPaidBills] = useState(false);
+  const [refundTargetBill, setRefundTargetBill] = useState(null);
+  const [refundReasonInput, setRefundReasonInput] = useState('');
+  const [refundingBill, setRefundingBill] = useState(false);
 
   // ตะกร้ารับออเดอร์หน้าร้าน (Take Order)
   const [selectedTableForOrder, setSelectedTableForOrder] = useState(null);
   const [selectedCategory, setSelectedCategory] = useState('ทั้งหมด');
   const [searchMenuQuery, setSearchMenuQuery] = useState('');
   const [cart, setCart] = useState([]);
+  const [cartModalVisible, setCartModalVisible] = useState(false);
   const [itemNoteModal, setItemNoteModal] = useState(null); // สำหรับระบุหมายเหตุ เช่น เผ็ดน้อย
   const [tempNoteText, setTempNoteText] = useState('');
+  const [optionPickerMenu, setOptionPickerMenu] = useState(null);
   const [submittingOrder, setSubmittingOrder] = useState(false);
 
   // แคชเชียร์ & เช็กบิลเต็ม
@@ -134,15 +189,6 @@ export default function StaffMainScreen({ store, onBack }) {
   const [targetTableId, setTargetTableId] = useState(null);
   const [movingTable, setMovingTable] = useState(false);
 
-  // ระบบแยกบิล (Split Bill)
-  const [splitBillModalVisible, setSplitBillModalVisible] = useState(false);
-  const [selectedOrderForSplit, setSelectedOrderForSplit] = useState(null);
-  const [splitMode, setSplitMode] = useState('equal'); // 'equal' (หารเท่า) | 'item' (แยกตามจาน)
-  const [splitPersonCount, setSplitPersonCount] = useState(2);
-  const [paidSplitsCount, setPaidSplitsCount] = useState(0);
-  const [selectedItemIdsForSplit, setSelectedItemIdsForSplit] = useState([]);
-  const [splitPayMethod, setSplitPayMethod] = useState('promptpay');
-
   // โมดอลยืนยันการเคลียร์โต๊ะว่าง
   const [tableToClear, setTableToClear] = useState(null);
   const [clearingTable, setClearingTable] = useState(false);
@@ -156,7 +202,6 @@ export default function StaffMainScreen({ store, onBack }) {
   const isMountedRef = useRef(true);
   const isSubmittingStaffOrderRef = useRef(false);
   const isProcessingPaymentRef = useRef(false);
-  const isProcessingSplitRef = useRef(false);
   const isMovingTableRef = useRef(false);
   const isClearingTableRef = useRef(false);
   const updatingOrderIdsRef = useRef(new Set());
@@ -178,15 +223,12 @@ export default function StaffMainScreen({ store, onBack }) {
       try {
         localStorage.removeItem('buddypos_recent_staff_store');
       } catch (e) {}
-      alert('QR Code พนักงานถูกเปลี่ยนใหม่\n\nเจ้าของร้านได้สร้าง QR Code พนักงานชุดใหม่แล้ว กรุณาสแกนเข้าสู่ระบบใหม่อีกครั้ง');
-      if (onBack) onBack();
-    } else {
-      Alert.alert(
-        'QR Code พนักงานถูกเปลี่ยนใหม่',
-        'เจ้าของร้านได้สร้าง QR Code พนักงานชุดใหม่แล้ว กรุณาสแกนเข้าสู่ระบบใหม่อีกครั้ง',
-        [{ text: 'ตกลง', onPress: () => onBack && onBack() }]
-      );
     }
+    showAppAlert(
+      'QR Code พนักงานถูกเปลี่ยนใหม่',
+      'เจ้าของร้านได้สร้าง QR Code พนักงานชุดใหม่แล้ว กรุณาสแกนเข้าสู่ระบบใหม่อีกครั้ง',
+      { type: 'warning', onPress: () => onBack && onBack() }
+    );
   };
 
   const verifyStaffTokenSession = async () => {
@@ -196,17 +238,22 @@ export default function StaffMainScreen({ store, onBack }) {
       return false;
     }
     try {
-      const { data, error } = await supabase
-        .from('restaurants')
-        .select('id, name, status, staff_token, promptpay_id, promptpay_type, promptpay_name, bank_name, bank_account_no, bank_account_name, vat_rate, service_charge_rate')
-        .eq('id', restaurantId)
-        .maybeSingle();
+      const { data: verifyRes, error } = await supabase.rpc('staff_verify_session', {
+        p_restaurant_id: restaurantId,
+        p_staff_token: store.staffToken,
+        p_staff_account_id: store?.staffAccountId || null,
+      });
 
-      if (error || !data || data.staff_token !== store.staffToken || data.status === 'suspended') {
+      if (error) {
+        console.warn('verifyStaffTokenSession transient warning:', error);
+        return true;
+      }
+      if (!verifyRes || !verifyRes.ok || !verifyRes.restaurant) {
         handleKickOutInvalidToken();
         return false;
       }
 
+      const data = verifyRes.restaurant;
       if (isMountedRef.current) {
         setRestaurantPaymentInfo({
           name: data.name,
@@ -229,18 +276,23 @@ export default function StaffMainScreen({ store, onBack }) {
   useEffect(() => {
     fetchInitialData();
 
-    // เปิดรับข้อมูล Realtime จากตาราง orders
+    // เปิดรับข้อมูล Realtime จากตาราง orders (กรองเฉพาะร้านนี้)
     const ordersChannel = supabase
-      .channel('staff-orders-realtime')
+      .channel(`staff-orders-realtime-${restaurantId}`)
       .on(
         'postgres_changes',
-        { event: '*', schema: 'public', table: 'orders' },
+        {
+          event: '*',
+          schema: 'public',
+          table: 'orders',
+          filter: `restaurant_id=eq.${restaurantId}`,
+        },
         (payload) => {
           if (!isMountedRef.current) return;
           if (payload.eventType === 'INSERT') {
             const newOrd = payload.new;
             if (!newOrd?.restaurant_id || newOrd.restaurant_id === restaurantId) {
-              if (soundEnabled) playChimeSound();
+              if (soundEnabledRef.current) playChimeSound();
               const tableLabel = newOrd?.table_id ? `โต๊ะ ${newOrd.table_id}` : 'ลูกค้าหน้าร้าน';
               setNewOrderBanner({
                 id: newOrd?.id || Date.now(),
@@ -263,15 +315,55 @@ export default function StaffMainScreen({ store, onBack }) {
       )
       .subscribe();
 
-    // เปิดรับข้อมูล Realtime จากตาราง tables
-    const tablesChannel = supabase
-      .channel('staff-tables-realtime')
+    // เปิดรับข้อมูล Realtime จากตาราง order_items (ซิงค์เมื่อครัวอัปเดตรายการอาหาร)
+    const orderItemsChannel = supabase
+      .channel(`staff-order-items-realtime-${restaurantId}`)
       .on(
         'postgres_changes',
-        { event: '*', schema: 'public', table: 'tables' },
+        {
+          event: '*',
+          schema: 'public',
+          table: 'order_items',
+        },
+        () => {
+          if (!isMountedRef.current) return;
+          fetchOrders();
+        }
+      )
+      .subscribe();
+
+    // เปิดรับข้อมูล Realtime จากตาราง tables (กรองเฉพาะร้านนี้)
+    const tablesChannel = supabase
+      .channel(`staff-tables-realtime-${restaurantId}`)
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'tables',
+          filter: `restaurant_id=eq.${restaurantId}`,
+        },
         () => {
           if (!isMountedRef.current) return;
           fetchTables();
+        }
+      )
+      .subscribe();
+
+    // เปิดรับข้อมูล Realtime จากตาราง menu_items (ซิงค์สถานะเมนู/ของหมดทันที)
+    const menusChannel = supabase
+      .channel(`staff-menus-realtime-${restaurantId}`)
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'menu_items',
+          filter: `restaurant_id=eq.${restaurantId}`,
+        },
+        () => {
+          if (!isMountedRef.current) return;
+          fetchMenus();
         }
       )
       .subscribe();
@@ -287,33 +379,45 @@ export default function StaffMainScreen({ store, onBack }) {
           table: 'restaurants',
           filter: `id=eq.${restaurantId}`,
         },
-        (payload) => {
+        () => {
           if (!isMountedRef.current) return;
-          if (payload.new && (payload.new.staff_token !== store?.staffToken || payload.new.status === 'suspended')) {
-            handleKickOutInvalidToken();
-          } else if (payload.new) {
-            setRestaurantPaymentInfo({
-              name: payload.new.name,
-              promptpay_id: payload.new.promptpay_id,
-              promptpay_type: payload.new.promptpay_type || 'phone',
-              promptpay_name: payload.new.promptpay_name,
-              bank_name: payload.new.bank_name,
-              bank_account_no: payload.new.bank_account_no,
-              bank_account_name: payload.new.bank_account_name,
-              vat_rate: Number(payload.new.vat_rate) || 0,
-              service_charge_rate: Number(payload.new.service_charge_rate) || 0,
-            });
-          }
+          verifyStaffTokenSession();
         }
       )
       .subscribe();
 
+    // Auto-sync สำรองทุก 3.5 วินาที (ป้องกันกรณี WebSocket หลุด/มือถือพักหน้าจอ ทำให้แคชเชียร์เห็นสถานะ "พร้อมเสิร์ฟ" จากครัวอัตโนมัติโดยไม่ต้องรีเฟรช)
+    const syncTimer = setInterval(() => {
+      if (!isMountedRef.current) return;
+      if (Platform.OS === 'web' && typeof document !== 'undefined' && document.hidden) return;
+      fetchOrders();
+      fetchTables();
+    }, 3500);
+
+    // รีเฟรชทันทีเมื่อกลับมาเปิดแท็บเบราว์เซอร์
+    const handleVisibilityChange = () => {
+      if (!isMountedRef.current) return;
+      if (typeof document !== 'undefined' && !document.hidden) {
+        fetchOrders();
+        fetchTables();
+      }
+    };
+    if (Platform.OS === 'web' && typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+    }
+
     return () => {
+      clearInterval(syncTimer);
+      if (Platform.OS === 'web' && typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
+      }
       supabase.removeChannel(ordersChannel);
+      supabase.removeChannel(orderItemsChannel);
       supabase.removeChannel(tablesChannel);
+      supabase.removeChannel(menusChannel);
       supabase.removeChannel(restaurantChannel);
     };
-  }, [restaurantId, soundEnabled, store?.staffToken]);
+  }, [restaurantId, store?.staffToken]);
 
   // โหลดข้อมูลเริ่มต้น: ตรวจสอบ Token, โต๊ะ, เมนู, ออเดอร์
   const fetchInitialData = async () => {
@@ -363,15 +467,17 @@ export default function StaffMainScreen({ store, onBack }) {
         .from('menu_items')
         .select('*')
         .eq('restaurant_id', restaurantId)
-        .eq('is_available', true)
         .order('name', { ascending: true });
 
       if (!isMountedRef.current) return;
       if (error) throw error;
-      setMenus(data || []);
+      const list = data || [];
+      setAllMenus(list);
+      setMenus(list.filter((m) => m.is_available !== false));
     } catch (err) {
       console.warn('Fetch menus error:', err);
       if (isMountedRef.current) {
+        setAllMenus([]);
         setMenus([]);
       }
     }
@@ -379,13 +485,16 @@ export default function StaffMainScreen({ store, onBack }) {
 
   const fetchOrders = async () => {
     try {
-      // ดึงออเดอร์เฉพาะร้านนี้โดยตรงด้วย restaurant_id
+      // ดึงออเดอร์เฉพาะร้านนี้โดยตรงด้วย restaurant_id (พร้อม table_uuid และสถานะ void ของรายการ)
       const { data, error } = await supabase
         .from('orders')
         .select(`
           id,
           restaurant_id,
           table_id,
+          table_uuid,
+          order_type,
+          queue_label,
           total_amount,
           status,
           notes,
@@ -396,6 +505,9 @@ export default function StaffMainScreen({ store, onBack }) {
             quantity,
             price_per_item,
             notes,
+            status,
+            void_reason,
+            voided_by,
             menu_item_id,
             item_name,
             category
@@ -416,14 +528,27 @@ export default function StaffMainScreen({ store, onBack }) {
   };
 
   const showNotice = (title, msg) => {
-    if (Platform.OS === 'web') alert(`${title}\n\n${msg}`);
-    else Alert.alert(title, msg);
+    showAppAlert(title, msg);
   };
 
-  // แมปชื่อโต๊ะจาก table_id
-  const getTableName = (tableId) => {
-    const found = tables.find((t) => t.id === tableId || t.table_number === `โต๊ะ ${tableId}`);
-    return found ? found.table_number : `โต๊ะ ${tableId || '-'}`;
+  // แมปชื่อโต๊ะจาก table_uuid หรือ table_id
+  const getTableName = (tableIdOrUuid, fallbackTableId) => {
+    const found = tables.find(
+      (t) =>
+        (tableIdOrUuid && t.id === tableIdOrUuid) ||
+        t.table_number === `โต๊ะ ${fallbackTableId ?? tableIdOrUuid}`
+    );
+    return found ? found.table_number : `โต๊ะ ${fallbackTableId ?? tableIdOrUuid ?? '-'}`;
+  };
+
+  const resolveTableUuid = (tableUuid, tableId) => {
+    if (tableUuid) return tableUuid;
+    const found = tables.find((t) => {
+      const raw = t.table_number ? t.table_number.replace(/\D/g, '') : '';
+      const tNum = raw ? parseInt(raw, 10) : null;
+      return tNum === Number(tableId);
+    });
+    return found?.id || null;
   };
 
   // Helper คำนวณเวลาที่สั่ง (เช่น "5 นาทีที่แล้ว")
@@ -479,34 +604,56 @@ export default function StaffMainScreen({ store, onBack }) {
     setTableToClear({ table, tableOrders, tableTotal });
   };
 
-  // ยืนยันเคลียร์โต๊ะว่าง (รองรับทุกโต๊ะ ทั้งที่กำลังเลือกเมนูและที่สั่งอาหารแล้ว)
+  // เปิดโต๊ะเพื่อให้ลูกค้าสแกน QR เดิมสั่งอาหารได้ (ผ่าน staff_open_table RPC)
+  const handleOpenTable = async (table) => {
+    if (!table || openingTableId) return;
+    try {
+      setOpeningTableId(table.id);
+      const { data, error } = await supabase.rpc('staff_open_table', {
+        p_restaurant_id: restaurantId,
+        p_staff_token: store?.staffToken || '',
+        p_table_uuid: table.id,
+      });
+      if (error) throw error;
+      if (!data || !data.ok) {
+        throw new Error(data?.error || 'ไม่สามารถเปิดโต๊ะได้');
+      }
+      await fetchTables();
+      if (isMountedRef.current) {
+        showNotice(
+          'เปิดโต๊ะสำเร็จ',
+          `เปิด ${table.table_number} แล้ว ลูกค้าสามารถสแกน QR บนโต๊ะเพื่อสั่งอาหารได้ทันทีครับ`
+        );
+      }
+    } catch (err) {
+      if (isMountedRef.current) {
+        showNotice('เกิดข้อผิดพลาด', err.message || 'ไม่สามารถเปิดโต๊ะได้');
+      }
+    } finally {
+      if (isMountedRef.current) setOpeningTableId(null);
+    }
+  };
+
+  // ยืนยันเคลียร์โต๊ะว่าง (ผ่าน staff_clear_table RPC)
   const handleConfirmClearTable = async () => {
     if (isClearingTableRef.current) return;
     if (!tableToClear?.table) return;
-    const { table, tableOrders } = tableToClear;
+    const { table } = tableToClear;
     try {
       isClearingTableRef.current = true;
       if (isMountedRef.current) {
         setClearingTable(true);
       }
 
-      // 1. หากโต๊ะนี้มีออเดอร์ค้างอยู่ ให้เปลี่ยนสถานะออเดอร์เหล่านั้นเป็น 'cancelled'
-      if (tableOrders && tableOrders.length > 0) {
-        const orderIds = tableOrders.map((o) => o.id);
-        const { error: cancelErr } = await supabase
-          .from('orders')
-          .update({ status: 'cancelled' })
-          .in('id', orderIds);
-        if (cancelErr) throw cancelErr;
+      const { data: clearRes, error: clearErr } = await supabase.rpc('staff_clear_table', {
+        p_restaurant_id: restaurantId,
+        p_staff_token: store?.staffToken || '',
+        p_table_uuid: table.id,
+      });
+      if (clearErr) throw clearErr;
+      if (!clearRes || !clearRes.ok) {
+        throw new Error(clearRes?.error || 'ไม่สามารถเคลียร์โต๊ะได้');
       }
-
-      // 2. ปรับสถานะโต๊ะกลับเป็น 'available' (ว่าง) และล้างเวลา occupied_at
-      const { error: tblErr } = await supabase
-        .from('tables')
-        .update({ status: 'available', occupied_at: null })
-        .eq('id', table.id);
-
-      if (tblErr) throw tblErr;
 
       if (isMountedRef.current) {
         setTableToClear(null);
@@ -515,7 +662,7 @@ export default function StaffMainScreen({ store, onBack }) {
       if (isMountedRef.current) {
         showNotice(
           'เคลียร์โต๊ะสำเร็จ',
-          `ปรับสถานะ ${table.table_number} กลับเป็น "โต๊ะว่าง" และตัดลิงก์ลูกค้าเรียบร้อยแล้ว`
+          `ปรับสถานะ ${table.table_number} กลับเป็น "โต๊ะว่าง" และล็อก QR โต๊ะเรียบร้อยแล้ว`
         );
       }
     } catch (err) {
@@ -546,10 +693,11 @@ export default function StaffMainScreen({ store, onBack }) {
           if (!hasActiveOrder) {
             const elapsed = now - new Date(t.occupied_at).getTime();
             if (elapsed >= IDLE_LIMIT_MS) {
-              await supabase
-                .from('tables')
-                .update({ status: 'available', occupied_at: null })
-                .eq('id', t.id);
+              await supabase.rpc('staff_clear_table', {
+                p_restaurant_id: restaurantId,
+                p_staff_token: store?.staffToken || '',
+                p_table_uuid: t.id,
+              });
               if (isMountedRef.current) {
                 fetchTables();
               }
@@ -569,16 +717,16 @@ export default function StaffMainScreen({ store, onBack }) {
     if (updatingOrderIdsRef.current.has(orderId)) return;
     try {
       updatingOrderIdsRef.current.add(orderId);
-      const targetOrder = orders.find((o) => o.id === orderId);
-      const { error } = await supabase
-        .from('orders')
-        .update({ status: newStatus })
-        .eq('id', orderId);
+      const { data: res, error } = await supabase.rpc('staff_update_order_status', {
+        p_restaurant_id: restaurantId,
+        p_staff_token: store?.staffToken || '',
+        p_order_id: orderId,
+        p_status: newStatus,
+      });
 
       if (error) throw error;
-
-      if (newStatus === 'cancelled' && targetOrder?.table_id) {
-        await releaseTableByOrder(targetOrder.table_id);
+      if (!res || !res.ok) {
+        throw new Error(res?.error || 'ไม่สามารถอัปเดตสถานะออเดอร์ได้');
       }
 
       await Promise.all([fetchOrders(), fetchTables()]);
@@ -614,12 +762,21 @@ export default function StaffMainScreen({ store, onBack }) {
   const cashierTableBills = useMemo(() => {
     const grouped = {};
     orders.forEach((order) => {
-      const tKey = String(order.table_id);
+      const isTakeaway =
+        order.order_type === 'takeaway' || (!order.table_uuid && Number(order.table_id) === 0);
+      const tKey = isTakeaway
+        ? `takeaway-${order.id}`
+        : order.table_uuid
+        ? String(order.table_uuid)
+        : String(order.table_id);
       if (!grouped[tKey]) {
         grouped[tKey] = {
           id: order.id,
           orderIds: [],
           table_id: order.table_id,
+          table_uuid: order.table_uuid || null,
+          order_type: isTakeaway ? 'takeaway' : 'dine_in',
+          queue_label: order.queue_label || (isTakeaway ? order.notes || `กลับบ้าน #${order.id}` : null),
           restaurant_id: order.restaurant_id,
           total_amount: 0,
           created_at: order.created_at,
@@ -632,6 +789,9 @@ export default function StaffMainScreen({ store, onBack }) {
       }
       const group = grouped[tKey];
       group.orderIds.push(order.id);
+      if (!group.table_uuid && order.table_uuid) {
+        group.table_uuid = order.table_uuid;
+      }
       group.ordersCount += 1;
       group.total_amount += Number(order.total_amount || 0);
       if (order.status !== 'served') {
@@ -706,14 +866,42 @@ export default function StaffMainScreen({ store, onBack }) {
     return calculateBillBreakdown(subtotal, vatRate, serviceRate);
   }, [selectedOrderForPayment, restaurantPaymentInfo]);
 
-  const handleOpenPaymentModal = (orderOrTableBill) => {
+  const handleOpenPaymentModal = async (orderOrTableBill) => {
     setSelectedOrderForPayment(orderOrTableBill);
     setPaymentMethod('promptpay');
     setCashReceived('');
-    setMemberPhoneInput('');
-    setSelectedMember(null);
     setMemberNotFound(false);
     setNewMemberNameInput('');
+
+    // ดึงเบอร์สมาชิกที่ลูกค้ากรอกไว้ตอนสแกน QR โต๊ะมาผูกให้อัตโนมัติ (แคชเชียร์เปลี่ยนหรือเอาออกได้)
+    const matchedTable = tables.find(
+      (t) =>
+        (orderOrTableBill?.table_uuid && t.id === orderOrTableBill.table_uuid) ||
+        t.table_number === `โต๊ะ ${orderOrTableBill?.table_id}`
+    );
+    if (matchedTable?.active_customer_id && matchedTable?.active_customer_phone) {
+      setMemberPhoneInput(matchedTable.active_customer_phone);
+      setSelectedMember({
+        id: matchedTable.active_customer_id,
+        phone: matchedTable.active_customer_phone,
+        name: matchedTable.active_customer_name || 'ลูกค้าสมาชิก',
+        visit_count: 0,
+        total_spent: 0,
+      });
+      try {
+        const { data: lookupRes } = await supabase.rpc('staff_lookup_customer', {
+          p_restaurant_id: restaurantId,
+          p_staff_token: store?.staffToken || '',
+          p_phone: matchedTable.active_customer_phone,
+        });
+        if (isMountedRef.current && lookupRes?.ok && lookupRes.customer) {
+          setSelectedMember(lookupRes.customer);
+        }
+      } catch (e) {}
+    } else {
+      setMemberPhoneInput('');
+      setSelectedMember(null);
+    }
   };
 
   const handleLookupMember = async () => {
@@ -728,17 +916,20 @@ export default function StaffMainScreen({ store, onBack }) {
       isMemberActionRef.current = true;
       if (isMountedRef.current) setSearchingMember(true);
 
-      const { data, error } = await supabase
-        .from('customers')
-        .select('*')
-        .eq('phone', cleanPhone)
-        .maybeSingle();
+      const { data: rpcRes, error } = await supabase.rpc('staff_lookup_customer', {
+        p_restaurant_id: restaurantId,
+        p_staff_token: store?.staffToken || '',
+        p_phone: cleanPhone,
+      });
 
       if (error) throw error;
+      if (!rpcRes || !rpcRes.ok) {
+        throw new Error(rpcRes?.error || 'ค้นหาสมาชิกไม่สำเร็จ');
+      }
 
       if (isMountedRef.current) {
-        if (data) {
-          setSelectedMember(data);
+        if (rpcRes.found && rpcRes.customer) {
+          setSelectedMember(rpcRes.customer);
           setMemberNotFound(false);
         } else {
           setSelectedMember(null);
@@ -770,14 +961,19 @@ export default function StaffMainScreen({ store, onBack }) {
       isMemberActionRef.current = true;
       if (isMountedRef.current) setSearchingMember(true);
 
-      const { data, error } = await supabase
-        .from('customers')
-        .insert([{ phone: cleanPhone, name: cleanName }])
-        .select()
-        .single();
+      const { data: rpcRes, error } = await supabase.rpc('staff_register_customer', {
+        p_restaurant_id: restaurantId,
+        p_staff_token: store?.staffToken || '',
+        p_phone: cleanPhone,
+        p_name: cleanName,
+      });
 
       if (error) throw error;
+      if (!rpcRes || !rpcRes.ok || !rpcRes.customer) {
+        throw new Error(rpcRes?.error || 'ไม่สามารถลงทะเบียนสมาชิกได้');
+      }
 
+      const data = rpcRes.customer;
       if (isMountedRef.current && data) {
         setSelectedMember(data);
         setMemberNotFound(false);
@@ -817,104 +1013,80 @@ export default function StaffMainScreen({ store, onBack }) {
       }
 
       const targetOrderIds = selectedOrderForPayment.orderIds || [selectedOrderForPayment.id];
-      const primaryOrderId = targetOrderIds[0];
-      const secondaryOrderIds = targetOrderIds.slice(1);
+      const tableUuid = resolveTableUuid(
+        selectedOrderForPayment.table_uuid,
+        selectedOrderForPayment.table_id
+      );
       const received =
         paymentMethod === 'cash'
           ? parseFloat(cashReceived) || targetGrandTotal
           : targetGrandTotal;
       const change = Math.max(0, received - targetGrandTotal);
 
-      // 1. หากโต๊ะนี้มีออเดอร์สั่งเพิ่มหลายรอบ ให้ย้ายรายการอาหารมารวมที่บิลหลักใบแรก
-      //    และปิดบิลย่อยด้วยยอด 0 เพื่อไม่ให้รายงานยอดขายและประวัติสมาชิกนับยอดซ้ำซ้อน
-      if (secondaryOrderIds.length > 0) {
-        await supabase
-          .from('order_items')
-          .update({ order_id: primaryOrderId })
-          .in('order_id', secondaryOrderIds);
+      // ปิดบิลแบบ Atomic ผ่าน Server RPC (รวมหลายรอบ + บันทึก paid_at + คำนวณ VAT/SC + อัปเดตสมาชิก + ปล่อยโต๊ะ)
+      const { data: checkoutRes, error: checkoutErr } = await supabase.rpc(
+        'checkout_table_orders',
+        {
+          p_restaurant_id: restaurantId,
+          p_staff_token: store?.staffToken || '',
+          p_order_ids: targetOrderIds,
+          p_table_uuid: tableUuid,
+          p_payment_method: paymentMethod,
+          p_payment_amount: received,
+          p_change_amount: change,
+          p_customer_id: selectedMember ? selectedMember.id : null,
+          p_customer_phone: selectedMember ? selectedMember.phone : null,
+          p_customer_name: selectedMember ? selectedMember.name : null,
+        }
+      );
 
-        const { error: secErr } = await supabase
-          .from('orders')
-          .update({
-            status: 'paid',
-            payment_method: paymentMethod,
-            payment_amount: 0,
-            change_amount: 0,
-            subtotal: 0,
-            vat_amount: 0,
-            service_charge_amount: 0,
-            total_amount: 0,
-            customer_id: null,
-            customer_phone: null,
-            customer_name: null,
-          })
-          .in('id', secondaryOrderIds);
-
-        if (secErr) throw secErr;
+      if (checkoutErr) throw checkoutErr;
+      if (!checkoutRes || !checkoutRes.ok) {
+        throw new Error(checkoutRes?.error || 'ไม่สามารถปิดบิลชำระเงินได้');
       }
 
-      // 1.1 อัปเดตบิลหลักของโต๊ะนี้เป็น 'paid' พร้อมรายละเอียดการชำระเงินและข้อมูลสมาชิกครบถ้วน
-      const { error: orderError } = await supabase
-        .from('orders')
-        .update({
-          status: 'paid',
-          payment_method: paymentMethod,
-          payment_amount: received,
-          change_amount: change,
-          subtotal: breakdown.subtotal,
-          vat_amount: breakdown.vat,
-          service_charge_amount: breakdown.serviceCharge,
-          total_amount: targetGrandTotal,
-          customer_id: selectedMember ? selectedMember.id : null,
-          customer_phone: selectedMember ? selectedMember.phone : null,
-          customer_name: selectedMember ? selectedMember.name : null,
-        })
-        .eq('id', primaryOrderId);
-
-      if (orderError) throw orderError;
-
-      // 1.1 บันทึกประวัติยอดซื้อและจำนวนครั้งที่มาใช้บริการของสมาชิก (Global Member)
-      if (selectedMember?.id) {
-        await supabase.rpc('record_customer_visit', {
-          p_customer_id: selectedMember.id,
-          p_amount: targetGrandTotal,
-        });
-      }
-
-      // 2. เคลียร์สถานะโต๊ะกลับเป็น 'available' (ว่าง) ด้วย UUID ของโต๊ะที่ถูกต้อง
-      if (selectedOrderForPayment.table_id) {
-        await releaseTableByOrder(selectedOrderForPayment.table_id);
-      }
+      const finalSubtotal = Number(checkoutRes.subtotal ?? breakdown.subtotal);
+      const finalSC = Number(checkoutRes.service_charge ?? breakdown.serviceCharge);
+      const finalVat = Number(checkoutRes.vat ?? breakdown.vat);
+      const finalGrandTotal = Number(checkoutRes.grand_total ?? targetGrandTotal);
 
       const receiptData = {
         storeName: restaurantPaymentInfo?.name || restaurantName,
-        tableNumber: getTableName(selectedOrderForPayment.table_id),
+        restaurantName: restaurantPaymentInfo?.name || restaurantName,
+        tableName: getTableName(selectedOrderForPayment.table_uuid, selectedOrderForPayment.table_id),
+        tableNumber: getTableName(selectedOrderForPayment.table_uuid, selectedOrderForPayment.table_id),
         orderIds: targetOrderIds,
-        date: new Date().toLocaleString('th-TH'),
-        items: selectedOrderForPayment.order_items || [],
-        subtotal: breakdown.subtotal,
-        serviceCharge: breakdown.serviceCharge,
+        date: new Date(checkoutRes.paid_at || Date.now()).toLocaleString('th-TH'),
+        paidAt: new Date(checkoutRes.paid_at || Date.now()).toLocaleString('th-TH'),
+        items: (selectedOrderForPayment.order_items || []).filter((it) => it.status !== 'cancelled'),
+        subtotal: finalSubtotal,
+        serviceCharge: finalSC,
         serviceChargeRate: serviceRate,
-        vat: breakdown.vat,
+        vat: finalVat,
         vatRate: vatRate,
-        grandTotal: targetGrandTotal,
+        grandTotal: finalGrandTotal,
         paymentMethod: paymentMethod,
         paymentAmount: received,
-        changeAmount: change,
+        changeAmount: Math.max(0, received - finalGrandTotal),
         memberName: selectedMember ? selectedMember.name : null,
         memberPhone: selectedMember ? selectedMember.phone : null,
         memberVisits: selectedMember ? (Number(selectedMember.visit_count) || 0) + 1 : null,
         memberTotalSpent: selectedMember
-          ? (Number(selectedMember.total_spent) || 0) + targetGrandTotal
+          ? (Number(selectedMember.total_spent) || 0) + finalGrandTotal
           : null,
       };
 
       if (isMountedRef.current) {
         setSelectedOrderForPayment(null);
         setLastCompletedReceipt(receiptData);
-        setReceiptModalVisible(true);
+        // เว้นจังหวะสั้นๆ ให้ Modal คิดเงินปิดสนิทก่อนเปิด Modal ใบเสร็จ (ป้องกันจอดำ/หลุดบน Web & iOS)
+        setTimeout(() => {
+          if (isMountedRef.current) {
+            setReceiptModalVisible(true);
+          }
+        }, 120);
       }
-      await Promise.all([fetchOrders(), fetchTables()]);
+      await Promise.all([fetchOrders(), fetchTables(), fetchPaidBills()]);
     } catch (err) {
       if (isMountedRef.current) {
         showNotice('เกิดข้อผิดพลาด', err.message);
@@ -927,131 +1099,212 @@ export default function StaffMainScreen({ store, onBack }) {
     }
   };
 
-  // -------------------------------------------------------------
-  // ระบบแยกบิล (Split Bill)
-  // -------------------------------------------------------------
-  const handleOpenSplitBillModal = (orderOrTableBill) => {
-    setSelectedOrderForSplit(orderOrTableBill);
-    setSplitMode('equal');
-    setSplitPersonCount(2);
-    setPaidSplitsCount(0);
-    setSelectedItemIdsForSplit([]);
-    setSplitPayMethod('promptpay');
-    setSplitBillModalVisible(true);
-  };
-
-  // คำนวณยอดสุทธิรวม VAT & Service Charge สำหรับโหมดแยกบิล
-  const currentSplitBreakdown = useMemo(() => {
-    if (!selectedOrderForSplit) return { subtotal: 0, serviceCharge: 0, vat: 0, grandTotal: 0 };
-    const subtotal = Number(selectedOrderForSplit.total_amount || 0);
-    const vatRate = Number(restaurantPaymentInfo?.vat_rate || 0);
-    const serviceRate = Number(restaurantPaymentInfo?.service_charge_rate || 0);
-    return calculateBillBreakdown(subtotal, vatRate, serviceRate);
-  }, [selectedOrderForSplit, restaurantPaymentInfo]);
-
-  // บันทึกการจ่ายของ 1 คน (กรณีหารเท่า)
-  const handlePayOneEqualSplit = async () => {
-    if (isProcessingSplitRef.current) return;
-    if (!selectedOrderForSplit) return;
-
+  // ยกเลิกรายการอาหารรายจาน (Void Item) พร้อมเหตุผล
+  const handleConfirmVoidItem = async () => {
+    if (voidingItem || !voidItemTarget?.id) return;
     try {
-      isProcessingSplitRef.current = true;
-      const nextCount = paidSplitsCount + 1;
+      setVoidingItem(true);
+      const { data, error } = await supabase.rpc('void_order_item', {
+        p_restaurant_id: restaurantId,
+        p_staff_token: store?.staffToken || '',
+        p_order_item_id: voidItemTarget.id,
+        p_reason: voidReasonInput.trim() || 'พนักงานยกเลิกรายการ',
+        p_staff_name: store?.staffName || (isKitchenRole ? 'พนักงานครัว' : 'แคชเชียร์'),
+      });
+      if (error) throw error;
+      if (!data || !data.ok) {
+        throw new Error(data?.error || 'ไม่สามารถยกเลิกรายการได้');
+      }
       if (isMountedRef.current) {
-        setPaidSplitsCount(nextCount);
+        setVoidItemTarget(null);
+        setVoidReasonInput('');
+        showNotice('ยกเลิกรายการแล้ว', `ยกเลิก "${voidItemTarget.item_name}" เรียบร้อยแล้ว`);
       }
-
-      if (nextCount >= splitPersonCount) {
-        const targetOrderIds = selectedOrderForSplit.orderIds || [selectedOrderForSplit.id];
-        const primaryOrderId = targetOrderIds[0];
-        const secondaryOrderIds = targetOrderIds.slice(1);
-
-        if (secondaryOrderIds.length > 0) {
-          await supabase
-            .from('order_items')
-            .update({ order_id: primaryOrderId })
-            .in('order_id', secondaryOrderIds);
-
-          await supabase
-            .from('orders')
-            .update({
-              status: 'paid',
-              payment_method: splitPayMethod,
-              payment_amount: 0,
-              change_amount: 0,
-              subtotal: 0,
-              vat_amount: 0,
-              service_charge_amount: 0,
-              total_amount: 0,
-            })
-            .in('id', secondaryOrderIds);
-        }
-
-        // ครบทุกคนแล้ว -> ปิดบิลหลักของโต๊ะนี้สมบูรณ์พร้อมบันทึก VAT/Service Charge
-        await supabase
-          .from('orders')
-          .update({
-            status: 'paid',
-            payment_method: splitPayMethod,
-            subtotal: currentSplitBreakdown.subtotal,
-            vat_amount: currentSplitBreakdown.vat,
-            service_charge_amount: currentSplitBreakdown.serviceCharge,
-            total_amount: currentSplitBreakdown.grandTotal,
-            payment_amount: currentSplitBreakdown.grandTotal,
-            change_amount: 0,
-          })
-          .eq('id', primaryOrderId);
-        if (selectedOrderForSplit.table_id) {
-          await releaseTableByOrder(selectedOrderForSplit.table_id);
-        }
-        if (isMountedRef.current) {
-          showNotice('ชำระครบแล้ว!', `ชำระเงินครบทั้ง ${splitPersonCount} คนแล้ว โต๊ะนี้ว่างพร้อมรับลูกค้าใหม่ครับ`);
-          setSplitBillModalVisible(false);
-        }
-        await Promise.all([fetchOrders(), fetchTables()]);
-      } else {
-        if (isMountedRef.current) {
-          showNotice(
-            'บันทึกสำเร็จ',
-            `คนที่ ${nextCount} ชำระเงินเรียบร้อย (เหลืออีก ${splitPersonCount - nextCount} คน)`
-          );
-        }
-      }
+      await Promise.all([fetchOrders(), fetchTables()]);
     } catch (err) {
       if (isMountedRef.current) {
-        showNotice('เกิดข้อผิดพลาดในการแยกบิล', err.message);
+        showNotice('เกิดข้อผิดพลาด', err.message || 'ไม่สามารถยกเลิกรายการได้');
       }
     } finally {
-      isProcessingSplitRef.current = false;
+      if (isMountedRef.current) setVoidingItem(false);
     }
   };
 
-  // ยอดต่อคนกรณีหารเท่า (คิดจากยอดสุทธิรวม VAT & Service Charge)
-  const splitAmountPerPerson = useMemo(() => {
-    if (!selectedOrderForSplit || splitPersonCount <= 0) return 0;
-    return (currentSplitBreakdown.grandTotal / splitPersonCount).toFixed(2);
-  }, [selectedOrderForSplit, currentSplitBreakdown, splitPersonCount]);
+  // สลับสถานะเมนูหมด (86) จากหน้าพนักงานครัว/แคชเชียร์
+  // โหลดประวัติบิลที่ชำระเงินแล้ว (สำหรับพิมพ์ใบเสร็จซ้ำ / คืนเงิน)
+  const fetchPaidBills = async () => {
+    if (!restaurantId || !store?.staffToken) return;
+    try {
+      if (isMountedRef.current) setLoadingPaidBills(true);
+      const { data: res, error } = await supabase.rpc('staff_get_paid_bills', {
+        p_restaurant_id: restaurantId,
+        p_staff_token: store.staffToken,
+        p_limit: 40,
+      });
+      if (error) throw error;
+      if (isMountedRef.current && res?.ok) {
+        setPaidBills(Array.isArray(res.bills) ? res.bills : []);
+      }
+    } catch (err) {
+      console.warn('fetchPaidBills warning:', err);
+    } finally {
+      if (isMountedRef.current) setLoadingPaidBills(false);
+    }
+  };
+
+  const handleReprintBill = (bill) => {
+    if (!bill) return;
+    const isTakeaway = bill.order_type === 'takeaway' || (!bill.table_uuid && Number(bill.table_id) === 0);
+    const label = isTakeaway
+      ? bill.queue_label || `กลับบ้าน #${bill.id}`
+      : getTableName(bill.table_uuid, bill.table_id);
+
+    setLastCompletedReceipt({
+      storeName: restaurantPaymentInfo?.name || restaurantName,
+      restaurantName: restaurantPaymentInfo?.name || restaurantName,
+      tableName: label,
+      tableNumber: label,
+      orderIds: [bill.id],
+      date: new Date(bill.paid_at || bill.created_at).toLocaleString('th-TH'),
+      paidAt: new Date(bill.paid_at || bill.created_at).toLocaleString('th-TH'),
+      items: Array.isArray(bill.order_items) ? bill.order_items : [],
+      subtotal: Number(bill.subtotal || 0),
+      serviceCharge: Number(bill.service_charge_amount || 0),
+      serviceChargeRate: Number(restaurantPaymentInfo?.service_charge_rate || 0),
+      vat: Number(bill.vat_amount || 0),
+      vatRate: Number(restaurantPaymentInfo?.vat_rate || 0),
+      grandTotal: Number(bill.total_amount || 0),
+      paymentMethod: bill.payment_method || 'promptpay',
+      paymentAmount: Number(bill.payment_amount || bill.total_amount || 0),
+      changeAmount: Number(bill.change_amount || 0),
+      memberName: bill.customer_name || null,
+      memberPhone: bill.customer_phone || null,
+    });
+    setReceiptModalVisible(true);
+  };
+
+  const handleConfirmRefund = async () => {
+    if (refundingBill || !refundTargetBill?.id) return;
+    try {
+      setRefundingBill(true);
+      const { data: res, error } = await supabase.rpc('staff_refund_order', {
+        p_restaurant_id: restaurantId,
+        p_staff_token: store?.staffToken || '',
+        p_order_id: refundTargetBill.id,
+        p_reason: refundReasonInput.trim() || 'คืนเงินให้ลูกค้า',
+        p_staff_name: store?.staffName || 'แคชเชียร์',
+      });
+      if (error) throw error;
+      if (!res || !res.ok) {
+        throw new Error(res?.error || 'ไม่สามารถทำรายการคืนเงินได้');
+      }
+      if (isMountedRef.current) {
+        setRefundTargetBill(null);
+        setRefundReasonInput('');
+        showNotice('คืนเงินสำเร็จ', `บันทึกคืนเงินบิล #${refundTargetBill.id} เรียบร้อยแล้ว`);
+      }
+      await fetchPaidBills();
+    } catch (err) {
+      if (isMountedRef.current) {
+        showNotice('เกิดข้อผิดพลาด', err.message || 'ไม่สามารถคืนเงินได้');
+      }
+    } finally {
+      if (isMountedRef.current) setRefundingBill(false);
+    }
+  };
+
+  const handleToggleMenu86 = async (menuItem) => {
+    if (togglingMenuId) return;
+    const nextAvail = menuItem.is_available === false;
+    try {
+      setTogglingMenuId(menuItem.id);
+      const { data, error } = await supabase.rpc('staff_toggle_menu_availability', {
+        p_restaurant_id: restaurantId,
+        p_staff_token: store?.staffToken || '',
+        p_menu_item_id: menuItem.id,
+        p_is_available: nextAvail,
+      });
+      if (error) throw error;
+      if (!data || !data.ok) {
+        throw new Error(data?.error || 'ไม่สามารถอัปเดตสถานะเมนูได้');
+      }
+      await fetchMenus();
+    } catch (err) {
+      if (isMountedRef.current) {
+        showNotice('เกิดข้อผิดพลาด', err.message || 'ไม่สามารถอัปเดตสถานะเมนูได้');
+      }
+    } finally {
+      if (isMountedRef.current) setTogglingMenuId(null);
+    }
+  };
 
   // -------------------------------------------------------------
   // ระบบรับออเดอร์หน้าร้าน (Take Order)
   // -------------------------------------------------------------
   const handleAddToCart = (menuItem) => {
+    if (Array.isArray(menuItem?.option_groups) && menuItem.option_groups.length > 0) {
+      setOptionPickerMenu(menuItem);
+      return;
+    }
     setCart((prev) => {
-      const index = prev.findIndex((i) => i.id === menuItem.id);
+      const index = prev.findIndex((i) => (i.cartKey || i.id) === menuItem.id);
       if (index > -1) {
         const next = [...prev];
         next[index].qty += 1;
         return next;
       }
-      return [...prev, { ...menuItem, qty: 1, note: '' }];
+      return [
+        ...prev,
+        {
+          ...menuItem,
+          menuId: menuItem.id,
+          cartKey: String(menuItem.id),
+          displayName: menuItem.name,
+          selectedOptions: [],
+          qty: 1,
+          note: '',
+        },
+      ];
     });
   };
 
-  const handleUpdateCartQty = (itemId, delta) => {
+  const handleConfirmOptionPicker = ({
+    menuItem,
+    quantity,
+    selectedOptions,
+    unitPrice,
+    displayName,
+    optionsKey,
+  }) => {
+    setCart((prev) => {
+      const index = prev.findIndex((i) => (i.cartKey || i.id) === optionsKey);
+      if (index > -1) {
+        const next = [...prev];
+        next[index].qty += quantity;
+        return next;
+      }
+      return [
+        ...prev,
+        {
+          ...menuItem,
+          menuId: menuItem.id,
+          cartKey: optionsKey,
+          price: unitPrice,
+          displayName,
+          selectedOptions,
+          qty: quantity,
+          note: '',
+        },
+      ];
+    });
+    setOptionPickerMenu(null);
+  };
+
+  const handleUpdateCartQty = (targetKey, delta) => {
     setCart((prev) => {
       return prev
         .map((item) => {
-          if (item.id === itemId) {
+          if ((item.cartKey || item.id) === targetKey) {
             const newQty = item.qty + delta;
             return newQty > 0 ? { ...item, qty: newQty } : null;
           }
@@ -1059,6 +1312,88 @@ export default function StaffMainScreen({ store, onBack }) {
         })
         .filter(Boolean);
     });
+  };
+
+  const handleUpdateCartNote = (targetKey, noteText) => {
+    setCart((prev) =>
+      prev.map((item) =>
+        (item.cartKey || item.id) === targetKey ? { ...item, note: noteText } : item
+      )
+    );
+  };
+
+  const handleClearCart = () => {
+    setCart([]);
+    setCartModalVisible(false);
+  };
+
+  const handlePrintThermalReceipt = (receipt) => {
+    if (!receipt) return;
+    if (Platform.OS === 'web') {
+      const res = printThermalReceiptWeb(receipt, restaurantName);
+      if (!res.ok) {
+        showNotice('ไม่สามารถเปิดหน้าพิมพ์ได้', res.error || 'กรุณาลองใหม่อีกครั้ง');
+      }
+    } else {
+      // แอปมือถือ (Android / iOS): พิมพ์ออกเครื่องพิมพ์ความร้อน Bluetooth (ESC/POS)
+      handlePrintMobileBluetooth(receipt);
+    }
+  };
+
+  const handleSaveReceiptImage = (receipt) => {
+    if (!receipt) return;
+    const res = downloadReceiptPngWeb(receipt, restaurantName);
+    if (res.ok) {
+      showAppAlert('บันทึกรูปใบเสร็จแล้ว', 'ดาวน์โหลดไฟล์รูปใบเสร็จ (PNG) ลงเครื่องเรียบร้อยครับ', {
+        type: 'success',
+      });
+    } else {
+      showNotice('ไม่สามารถบันทึกรูปได้', res.error || 'กรุณาลองใหม่อีกครั้ง');
+    }
+  };
+
+  const handleOpenBluetoothModal = async () => {
+    setBtModalVisible(true);
+    setBtStatusMsg('');
+    setBtScanning(true);
+    const res = await scanBluetoothPrinters();
+    if (isMountedRef.current) {
+      setBtScanning(false);
+      if (res.ok) {
+        setBtDevices(res.devices || []);
+        if (!res.devices || res.devices.length === 0) {
+          setBtStatusMsg('ไม่พบเครื่องพิมพ์ Bluetooth ที่จับคู่ไว้ กรุณาจับคู่ในตั้งค่า Bluetooth ของมือถือก่อน');
+        }
+      } else {
+        setBtDevices([]);
+        setBtStatusMsg(res.error || 'ไม่สามารถค้นหาเครื่องพิมพ์ Bluetooth ได้');
+      }
+    }
+  };
+
+  const handleSelectBluetoothPrinter = async (dev) => {
+    setSavedBtPrinter(dev);
+    await saveBluetoothPrinter(dev);
+    setBtModalVisible(false);
+    showNotice('บันทึกเครื่องพิมพ์แล้ว', `เชื่อมต่อเครื่องพิมพ์เริ่มต้น: ${dev.name} (${dev.address})`);
+  };
+
+  const handlePrintMobileBluetooth = async (receipt) => {
+    if (btPrinting) return;
+    try {
+      setBtPrinting(true);
+      const res = await printReceiptViaBluetooth(receipt, savedBtPrinter, restaurantName);
+      if (!isMountedRef.current) return;
+      if (res.ok) {
+        showNotice('พิมพ์ใบเสร็จสำเร็จ', `ส่งใบเสร็จไปยังเครื่องพิมพ์ ${savedBtPrinter?.name || 'Bluetooth'} เรียบร้อยแล้ว`);
+      } else if (res.needsPrinterSelection) {
+        handleOpenBluetoothModal();
+      } else {
+        showNotice('พิมพ์ผ่าน Bluetooth ไม่สำเร็จ', res.error || 'กรุณาตรวจสอบการเชื่อมต่อเครื่องพิมพ์');
+      }
+    } finally {
+      if (isMountedRef.current) setBtPrinting(false);
+    }
   };
 
   const cartTotalAmount = cart.reduce((sum, item) => sum + item.price * item.qty, 0);
@@ -1080,67 +1415,40 @@ export default function StaffMainScreen({ store, onBack }) {
         setSubmittingOrder(true);
       }
 
-      const rawNumber = selectedTableForOrder.table_number.replace(/\D/g, '');
-      const parsedTableNum = rawNumber ? parseInt(rawNumber, 10) : 1;
-
-      // ตรวจสอบว่าโต๊ะนี้มีออเดอร์ค้างอยู่กี่รอบแล้ว เพื่อติดป้าย "สั่งเพิ่ม #2", "สั่งเพิ่ม #3", ...
-      const existingForTable = orders.filter((o) => Number(o.table_id) === parsedTableNum);
-      const roundNumber = existingForTable.length + 1;
-      const roundBadgeNote = roundNumber > 1 ? `สั่งเพิ่ม #${roundNumber}` : null;
-
-      // 1. สร้างใบออเดอร์ใหม่ในตาราง orders เสมอ (เพื่อให้เด้งเป็นการ์ดใหม่ในห้องครัว)
-      const { data: newOrder, error: orderErr } = await supabase
-        .from('orders')
-        .insert([
-          {
-            restaurant_id: restaurantId,
-            table_id: parsedTableNum,
-            subtotal: cartTotalAmount,
-            total_amount: cartTotalAmount,
-            status: 'pending',
-            payment_method: 'cash',
-            notes: roundBadgeNote,
-          },
-        ])
-        .select()
-        .single();
-
-      if (orderErr) throw orderErr;
-
-      // 2. บันทึกรายการอาหารใน order_items (พร้อม menu_item_id และ item_name)
-      const orderItemsPayload = cart.map((item) => ({
-        order_id: newOrder.id,
-        menu_item_id: item.id && item.id.length === 36 ? item.id : null,
-        item_name: item.name,
-        category: item.category || 'ทั่วไป',
+      const rpcItems = cart.map((item) => ({
+        menu_item_id: item.menuId || item.id,
         quantity: item.qty,
-        price_per_item: item.price,
+        selected_options: item.selectedOptions || [],
         notes: item.note || null,
-        status: 'pending',
       }));
 
-      const { error: itemsErr } = await supabase.from('order_items').insert(orderItemsPayload);
-      if (itemsErr) {
-        // Recovery: Cancel the empty orphan order so it does not linger active
-        await supabase
-          .from('orders')
-          .update({ status: 'cancelled' })
-          .eq('id', newOrder.id);
-        throw itemsErr;
+      const isTakeaway = Boolean(selectedTableForOrder?.isTakeaway);
+
+      // ส่งออเดอร์ผ่าน Server RPC (submit_table_order) เพื่อบันทึก table_uuid / คิวสั่งกลับบ้าน และคำนวณราคาจริงจากฐานข้อมูล
+      const { data: rpcRes, error: rpcErr } = await supabase.rpc('submit_table_order', {
+        p_restaurant_id: restaurantId,
+        p_table_uuid: isTakeaway ? null : selectedTableForOrder.id,
+        p_items: rpcItems,
+        p_notes: null,
+        p_staff_token: store?.staffToken || '',
+        p_order_type: isTakeaway ? 'takeaway' : 'dine_in',
+      });
+
+      if (rpcErr) throw rpcErr;
+      if (!rpcRes || !rpcRes.ok) {
+        throw new Error(rpcRes?.error || 'ไม่สามารถส่งออเดอร์ได้');
       }
 
-      // 3. อัปเดตสถานะโต๊ะเป็น 'occupied' (มีลูกค้า)
-      await supabase
-        .from('tables')
-        .update({ status: 'occupied', occupied_at: new Date().toISOString() })
-        .eq('id', selectedTableForOrder.id);
-
-      if (soundEnabled) playChimeSound();
+      if (soundEnabledRef.current) playChimeSound();
 
       if (isMountedRef.current) {
-        showNotice('สำเร็จ!', `ส่งออเดอร์ของ ${selectedTableForOrder.table_number} เข้าห้องครัวแล้ว`);
+        const label = isTakeaway
+          ? rpcRes.queue_label || 'สั่งกลับบ้าน'
+          : selectedTableForOrder.table_number;
+        showNotice('สำเร็จ!', `ส่งออเดอร์ของ ${label} เข้าห้องครัวแล้ว`);
         setCart([]);
-        setActiveTab('kitchen'); // สลับไปดูจอครัว
+        setCartModalVisible(false);
+        setActiveTab(isKitchenRole ? 'kitchen' : 'cashier');
       }
       await Promise.all([fetchOrders(), fetchTables()]);
     } catch (err) {
@@ -1180,23 +1488,16 @@ export default function StaffMainScreen({ store, onBack }) {
         setMovingTable(true);
       }
 
-      const targetNumber = targetTableObj.table_number.replace(/\D/g, '') || 1;
-      const sourceNumber = sourceTable.table_number.replace(/\D/g, '') || 1;
-
-      // 1. อัปเดต table_id ในออเดอร์ที่ค้างอยู่ของโต๊ะเดิมไปยังโต๊ะใหม่ (เฉพาะร้านนี้)
-      await supabase
-        .from('orders')
-        .update({ table_id: parseInt(targetNumber, 10) })
-        .eq('restaurant_id', restaurantId)
-        .eq('table_id', parseInt(sourceNumber, 10))
-        .in('status', ['pending', 'cooking', 'ready', 'served']);
-
-      // 2. ปรับสถานะโต๊ะเดิมเป็น 'available' และโต๊ะใหม่เป็น 'occupied'
-      await supabase.from('tables').update({ status: 'available', occupied_at: null }).eq('id', sourceTable.id);
-      await supabase
-        .from('tables')
-        .update({ status: 'occupied', occupied_at: new Date().toISOString() })
-        .eq('id', targetTableId);
+      const { data: moveRes, error: moveErr } = await supabase.rpc('staff_move_table', {
+        p_restaurant_id: restaurantId,
+        p_staff_token: store?.staffToken || '',
+        p_source_table_uuid: sourceTable.id,
+        p_target_table_uuid: targetTableObj.id,
+      });
+      if (moveErr) throw moveErr;
+      if (!moveRes || !moveRes.ok) {
+        throw new Error(moveRes?.error || 'ไม่สามารถย้ายโต๊ะได้');
+      }
 
       if (isMountedRef.current) {
         showNotice('สำเร็จ', `ย้ายจาก ${sourceTable.table_number} ไปยัง ${targetTableObj.table_number} เรียบร้อยแล้ว`);
@@ -1268,27 +1569,62 @@ export default function StaffMainScreen({ store, onBack }) {
           </View>
         </View>
 
-        {/* ปุ่มเปิด/ปิดเสียงและสั่นแจ้งเตือน */}
-        <TouchableOpacity
-          style={[styles.soundBtn, soundEnabled ? styles.soundBtnOn : styles.soundBtnOff]}
-          onPress={() => {
-            const nextState = !soundEnabled;
-            setSoundEnabled(nextState);
-            if (nextState) {
-              playChimeSound();
-            }
-          }}
-          activeOpacity={0.8}
-        >
-          <Icon
-            name={soundEnabled ? 'notifications-outline' : 'notifications-off-outline'}
-            size={15}
-            color={soundEnabled ? colors.primaryDeep : colors.danger}
-          />
-          <Text style={[styles.soundBtnText, !soundEnabled && { color: colors.danger }]}>
-            {soundEnabled ? 'เตือนเปิด' : 'ปิดเตือน'}
-          </Text>
-        </TouchableOpacity>
+        {/* ปุ่มแชทแอดมิน + เมนูหมด + เสียงแจ้งเตือน */}
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+          <TouchableOpacity
+            style={[
+              styles.soundBtn,
+              {
+                backgroundColor: colors.primarySoft,
+                borderColor: colors.primaryBorder,
+              },
+            ]}
+            onPress={() => setSupportChatVisible(true)}
+            activeOpacity={0.8}
+          >
+            <Icon name="chatbubble-ellipses-outline" size={14} color={colors.primaryDark} />
+            <Text style={[styles.soundBtnText, { color: colors.primaryDark }]}>แชทแอดมิน</Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={[
+              styles.soundBtn,
+              {
+                backgroundColor: colors.warningSoft,
+                borderColor: colors.warningBorder,
+              },
+            ]}
+            onPress={() => {
+              setMenu86Search('');
+              setMenu86ModalVisible(true);
+            }}
+            activeOpacity={0.8}
+          >
+            <Icon name="ban-outline" size={14} color={colors.warning} />
+            <Text style={[styles.soundBtnText, { color: colors.warning }]}>เมนูหมด</Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={[styles.soundBtn, soundEnabled ? styles.soundBtnOn : styles.soundBtnOff]}
+            onPress={() => {
+              const nextState = !soundEnabled;
+              setSoundEnabled(nextState);
+              if (nextState) {
+                playChimeSound();
+              }
+            }}
+            activeOpacity={0.8}
+          >
+            <Icon
+              name={soundEnabled ? 'notifications-outline' : 'notifications-off-outline'}
+              size={15}
+              color={soundEnabled ? colors.primaryDeep : colors.danger}
+            />
+            <Text style={[styles.soundBtnText, !soundEnabled && { color: colors.danger }]}>
+              {soundEnabled ? 'เตือนเปิด' : 'ปิดเตือน'}
+            </Text>
+          </TouchableOpacity>
+        </View>
       </View>
 
       {/* แบนเนอร์แจ้งเตือนเมื่อมีออเดอร์ใหม่เข้ามาแบบ Realtime */}
@@ -1515,17 +1851,56 @@ export default function StaffMainScreen({ store, onBack }) {
 
                         {/* รายการอาหาร */}
                         <View style={styles.itemsList}>
-                          {(order.order_items || []).map((sub, sIdx) => (
-                            <View key={sIdx} style={styles.orderItemRow}>
-                              <Text style={styles.orderItemName}>
-                                • {sub.item_name || (sub.notes ? sub.notes.split(' (')[0] : `เมนู #${sIdx + 1}`)}
-                              </Text>
-                              <Text style={styles.orderItemQty}>x{sub.quantity}</Text>
-                              {sub.notes && (
-                                <Text style={styles.orderItemNote}>({sub.notes})</Text>
-                              )}
-                            </View>
-                          ))}
+                          {(order.order_items || []).map((sub, sIdx) => {
+                            const isVoided = sub.status === 'cancelled';
+                            return (
+                              <View key={sub.id || sIdx} style={[styles.orderItemRow, { alignItems: 'center' }]}>
+                                <View style={{ flex: 1 }}>
+                                  <Text
+                                    style={[
+                                      styles.orderItemName,
+                                      isVoided && { textDecorationLine: 'line-through', color: colors.textMuted },
+                                    ]}
+                                  >
+                                    • {sub.item_name || (sub.notes ? sub.notes.split(' (')[0] : `เมนู #${sIdx + 1}`)}
+                                    {isVoided ? ' (ยกเลิกแล้ว)' : ''}
+                                  </Text>
+                                  {sub.notes && !isVoided && (
+                                    <Text style={styles.orderItemNote}>({sub.notes})</Text>
+                                  )}
+                                  {isVoided && sub.void_reason ? (
+                                    <Text style={[styles.orderItemNote, { color: colors.danger }]}>
+                                      เหตุผล: {sub.void_reason}
+                                    </Text>
+                                  ) : null}
+                                </View>
+                                <Text style={[styles.orderItemQty, isVoided && { textDecorationLine: 'line-through' }]}>
+                                  x{sub.quantity}
+                                </Text>
+                                {!isVoided && sub.id ? (
+                                  <TouchableOpacity
+                                    onPress={() => {
+                                      setVoidItemTarget(sub);
+                                      setVoidReasonInput('');
+                                    }}
+                                    style={{
+                                      marginLeft: 8,
+                                      paddingHorizontal: 8,
+                                      paddingVertical: 3,
+                                      borderRadius: 6,
+                                      backgroundColor: colors.dangerSoft,
+                                      borderWidth: 1,
+                                      borderColor: colors.dangerBorder,
+                                    }}
+                                  >
+                                    <Text style={{ fontSize: 11, fontWeight: '700', color: colors.danger }}>
+                                      ยกเลิก
+                                    </Text>
+                                  </TouchableOpacity>
+                                ) : null}
+                              </View>
+                            );
+                          })}
                         </View>
 
                         {/* ปุ่มเปลี่ยนสถานะของห้องครัว (รับออเดอร์ -> ยืนยันพร้อมเสิร์ฟ แล้วส่งต่อให้หน้าแคชเชียร์ทันที) */}
@@ -1606,6 +1981,31 @@ export default function StaffMainScreen({ store, onBack }) {
                     ]}
                   >
                     2. คิดเงิน ({cashierTableBills.length})
+                  </Text>
+                </TouchableOpacity>
+
+                <TouchableOpacity
+                  style={[
+                    styles.cashierSubTabBtn,
+                    cashierSubTab === 'history' && styles.cashierSubTabBtnActiveBilling,
+                  ]}
+                  onPress={() => {
+                    setCashierSubTab('history');
+                    fetchPaidBills();
+                  }}
+                >
+                  <Icon
+                    name="time-outline"
+                    size={16}
+                    color={cashierSubTab === 'history' ? colors.textOnPrimary : colors.textSecondary}
+                  />
+                  <Text
+                    style={[
+                      styles.cashierSubTabText,
+                      cashierSubTab === 'history' && styles.cashierSubTabTextActive,
+                    ]}
+                  >
+                    3. ประวัติบิล
                   </Text>
                 </TouchableOpacity>
               </View>
@@ -1726,11 +2126,18 @@ export default function StaffMainScreen({ store, onBack }) {
                     </View>
                   ) : (
                     cashierTableBills.map((bill) => (
-                      <View key={`table-bill-${bill.table_id}`} style={styles.cashierCard}>
+                      <View
+                        key={bill.order_type === 'takeaway' ? `takeaway-bill-${bill.id}` : `table-bill-${bill.table_uuid || bill.table_id}`}
+                        style={styles.cashierCard}
+                      >
                         <View style={styles.cashierCardHeader}>
                           <View style={{ flex: 1, paddingRight: 8 }}>
                             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                              <Text style={styles.cashierTableTitle}>{getTableName(bill.table_id)}</Text>
+                              <Text style={styles.cashierTableTitle}>
+                                {bill.order_type === 'takeaway'
+                                  ? bill.queue_label || `กลับบ้าน #${bill.id}`
+                                  : getTableName(bill.table_uuid, bill.table_id)}
+                              </Text>
                               {bill.ordersCount > 1 && (
                                 <View style={styles.cashierRoundTag}>
                                   <Text style={styles.cashierRoundTagText}>
@@ -1745,7 +2152,7 @@ export default function StaffMainScreen({ store, onBack }) {
                                 : `บิล #${bill.id} • ${getTimeElapsed(bill.created_at)}`}
                             </Text>
                           </View>
-                          <Text style={styles.cashierTotalAmount}>฿{Number(bill.total_amount).toFixed(2)}</Text>
+                          <Text style={styles.cashierTotalAmount}>฿{formatBaht(bill.total_amount)}</Text>
                         </View>
 
                         <View style={styles.divider} />
@@ -1819,7 +2226,7 @@ export default function StaffMainScreen({ store, onBack }) {
                                   </Text>
                                   <Text style={styles.cashierItemQty}>x{item.quantity}</Text>
                                   <Text style={styles.cashierItemPrice}>
-                                    ฿{(item.price_per_item * item.quantity).toFixed(2)}
+                                    ฿{formatBaht(item.price_per_item * item.quantity)}
                                   </Text>
                                 </View>
                               ))}
@@ -1849,44 +2256,193 @@ export default function StaffMainScreen({ store, onBack }) {
                           </View>
                         )}
 
-                        {/* 3 ปุ่มการทำงาน: ย้ายโต๊ะ, แยกบิล, และคิดเงินเต็ม (กดคิดเงินได้ตลอดเวลา) */}
+                        {/* 2 ปุ่มการทำงาน: ย้ายโต๊ะ (เฉพาะทานที่ร้าน) และ คิดเงิน */}
                         <View style={styles.cashierActionRow}>
-                          <TouchableOpacity
-                            style={styles.btnMoveTableQuick}
-                            onPress={() => {
-                              const tblObj = tables.find(
-                                (t) =>
-                                  t.id === bill.table_id ||
-                                  t.table_number === `โต๊ะ ${bill.table_id}` ||
-                                  parseInt((t.table_number || '').replace(/\D/g, '') || 0, 10) === Number(bill.table_id)
-                              );
-                              handleOpenMoveTable(
-                                tblObj || { table_number: getTableName(bill.table_id), id: bill.table_id }
-                              );
-                            }}
-                          >
-                            <Icon name="swap-horizontal-outline" size={14} color={colors.textSecondary} />
-                            <Text style={styles.btnMoveTableQuickText}>ย้าย</Text>
-                          </TouchableOpacity>
-
-                          <TouchableOpacity
-                            style={styles.btnSplitBillQuick}
-                            onPress={() => handleOpenSplitBillModal(bill)}
-                          >
-                            <Icon name="git-branch-outline" size={14} color={colors.warning} />
-                            <Text style={styles.btnSplitBillQuickText}>แยกบิล</Text>
-                          </TouchableOpacity>
+                          {bill.order_type !== 'takeaway' && (
+                            <TouchableOpacity
+                              style={styles.btnMoveTableQuick}
+                              onPress={() => {
+                                const tblObj = tables.find(
+                                  (t) =>
+                                    t.id === bill.table_id ||
+                                    t.id === bill.table_uuid ||
+                                    t.table_number === `โต๊ะ ${bill.table_id}` ||
+                                    parseInt((t.table_number || '').replace(/\D/g, '') || 0, 10) === Number(bill.table_id)
+                                );
+                                handleOpenMoveTable(
+                                  tblObj || { table_number: getTableName(bill.table_id), id: bill.table_id }
+                                );
+                              }}
+                            >
+                              <Icon name="swap-horizontal-outline" size={14} color={colors.textSecondary} />
+                              <Text style={styles.btnMoveTableQuickText}>ย้ายโต๊ะ</Text>
+                            </TouchableOpacity>
+                          )}
 
                           <TouchableOpacity
                             style={styles.btnCheckout}
                             onPress={() => handleOpenPaymentModal(bill)}
                           >
                             <Icon name="wallet-outline" size={15} color={colors.textOnPrimary} />
-                            <Text style={styles.btnCheckoutText}>คิดเงินเต็ม</Text>
+                            <Text style={styles.btnCheckoutText}>คิดเงิน</Text>
                           </TouchableOpacity>
                         </View>
                       </View>
                     ))
+                  )}
+                </ScrollView>
+              )}
+
+              {/* --------------------------------------------------------- */}
+              {/* ส่วนที่ 3: ประวัติบิลที่ชำระแล้ว (พิมพ์ใบเสร็จซ้ำ / คืนเงิน) */}
+              {/* --------------------------------------------------------- */}
+              {cashierSubTab === 'history' && (
+                <ScrollView contentContainerStyle={{ paddingBottom: 30 }}>
+                  <View style={styles.sectionHeader}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+                      <Text style={styles.sectionTitle}>ประวัติบิลล่าสุด (พิมพ์ซ้ำ / คืนเงิน)</Text>
+                      <TouchableOpacity
+                        onPress={fetchPaidBills}
+                        style={{
+                          paddingHorizontal: 10,
+                          paddingVertical: 5,
+                          borderRadius: 999,
+                          backgroundColor: colors.primarySoft,
+                        }}
+                      >
+                        <Text style={{ fontSize: 12, fontWeight: '700', color: colors.primaryDeep }}>
+                          รีเฟรช
+                        </Text>
+                      </TouchableOpacity>
+                    </View>
+                    <Text style={styles.sectionSub}>แสดงบิลที่ปิดยอดแล้วล่าสุด 40 รายการ</Text>
+                  </View>
+
+                  {loadingPaidBills ? (
+                    <View style={styles.emptyState}>
+                      <ActivityIndicator size="large" color={colors.primary} />
+                    </View>
+                  ) : paidBills.length === 0 ? (
+                    <View style={styles.emptyState}>
+                      <View style={styles.emptyIconCircle}>
+                        <Icon name="receipt-outline" size={32} color={colors.textFaint} />
+                      </View>
+                      <Text style={styles.emptyTitle}>ยังไม่มีประวัติบิลที่ชำระแล้ว</Text>
+                    </View>
+                  ) : (
+                    paidBills.map((bill) => {
+                      const isRefunded = bill.status === 'refunded';
+                      const isTakeaway =
+                        bill.order_type === 'takeaway' || (!bill.table_uuid && Number(bill.table_id) === 0);
+                      const billLabel = isTakeaway
+                        ? bill.queue_label || `กลับบ้าน #${bill.id}`
+                        : getTableName(bill.table_uuid, bill.table_id);
+
+                      return (
+                        <View
+                          key={`paid-bill-${bill.id}`}
+                          style={[
+                            styles.cashierCard,
+                            isRefunded && { opacity: 0.72, borderColor: colors.dangerBorder },
+                          ]}
+                        >
+                          <View style={styles.cashierCardHeader}>
+                            <View style={{ flex: 1, paddingRight: 8 }}>
+                              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                                <Text style={styles.cashierTableTitle}>
+                                  {billLabel} • บิล #{bill.id}
+                                </Text>
+                                <View
+                                  style={{
+                                    paddingHorizontal: 8,
+                                    paddingVertical: 2,
+                                    borderRadius: 999,
+                                    backgroundColor: isRefunded ? colors.dangerSoft : colors.primarySoft,
+                                  }}
+                                >
+                                  <Text
+                                    style={{
+                                      fontSize: 11,
+                                      fontWeight: '700',
+                                      color: isRefunded ? colors.danger : colors.primaryDark,
+                                    }}
+                                  >
+                                    {isRefunded
+                                      ? 'คืนเงินแล้ว'
+                                      : bill.payment_method === 'cash'
+                                      ? 'เงินสด'
+                                      : bill.payment_method === 'mixed'
+                                      ? 'ผสม (แยกบิล)'
+                                      : 'พร้อมเพย์'}
+                                  </Text>
+                                </View>
+                              </View>
+                              <Text style={styles.cashierOrderSub}>
+                                {new Date(bill.paid_at || bill.created_at).toLocaleString('th-TH')}
+                                {isRefunded && bill.refund_reason ? ` • เหตุผล: ${bill.refund_reason}` : ''}
+                              </Text>
+                            </View>
+                            <Text
+                              style={[
+                                styles.cashierTotalAmount,
+                                isRefunded && { textDecorationLine: 'line-through', color: colors.danger },
+                              ]}
+                            >
+                              ฿{formatBaht(bill.total_amount)}
+                            </Text>
+                          </View>
+
+                          <View style={{ flexDirection: 'row', gap: 8, marginTop: 10 }}>
+                            <TouchableOpacity
+                              onPress={() => handleReprintBill(bill)}
+                              style={{
+                                flex: 1,
+                                flexDirection: 'row',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                gap: 6,
+                                paddingVertical: 9,
+                                borderRadius: radius.md,
+                                backgroundColor: colors.primarySoft,
+                                borderWidth: 1,
+                                borderColor: colors.primaryBorder,
+                              }}
+                            >
+                              <Icon name="print-outline" size={15} color={colors.primaryDark} />
+                              <Text style={{ fontSize: 13, fontWeight: '700', color: colors.primaryDark }}>
+                                พิมพ์สลิปซ้ำ
+                              </Text>
+                            </TouchableOpacity>
+
+                            {!isRefunded && (
+                              <TouchableOpacity
+                                onPress={() => {
+                                  setRefundTargetBill(bill);
+                                  setRefundReasonInput('');
+                                }}
+                                style={{
+                                  flexDirection: 'row',
+                                  alignItems: 'center',
+                                  justifyContent: 'center',
+                                  gap: 5,
+                                  paddingHorizontal: 14,
+                                  paddingVertical: 9,
+                                  borderRadius: radius.md,
+                                  backgroundColor: colors.dangerSoft,
+                                  borderWidth: 1,
+                                  borderColor: colors.dangerBorder,
+                                }}
+                              >
+                                <Icon name="return-down-back-outline" size={15} color={colors.danger} />
+                                <Text style={{ fontSize: 13, fontWeight: '700', color: colors.danger }}>
+                                  คืนเงิน
+                                </Text>
+                              </TouchableOpacity>
+                            )}
+                          </View>
+                        </View>
+                      );
+                    })
                   )}
                 </ScrollView>
               )}
@@ -1898,10 +2454,45 @@ export default function StaffMainScreen({ store, onBack }) {
           {/* ========================================================= */}
           {activeTab === 'take_order' && (
             <View style={{ flex: 1 }}>
-              {/* แถบเลือกโต๊ะอาหาร */}
+              {/* แถบเลือกโต๊ะอาหาร หรือ สั่งกลับบ้าน (Take-Away) */}
               <View style={styles.tableSelectorBar}>
-                <Text style={styles.tableSelectorLabel}>เลือกโต๊ะที่สั่ง:</Text>
+                <Text style={styles.tableSelectorLabel}>เลือกโต๊ะ / กลับบ้าน:</Text>
                 <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
+                  <TouchableOpacity
+                    style={[
+                      styles.tableChip,
+                      selectedTableForOrder?.isTakeaway && styles.tableChipSelected,
+                      !selectedTableForOrder?.isTakeaway && {
+                        borderColor: colors.orangeStrong,
+                        backgroundColor: colors.orangeSoft,
+                      },
+                    ]}
+                    onPress={() =>
+                      setSelectedTableForOrder({
+                        id: 'TAKEAWAY',
+                        table_number: 'สั่งกลับบ้าน (ออกเลขคิว)',
+                        isTakeaway: true,
+                      })
+                    }
+                  >
+                    <Icon
+                      name="bag-handle-outline"
+                      size={13}
+                      color={selectedTableForOrder?.isTakeaway ? colors.textOnPrimary : colors.orange}
+                    />
+                    <Text
+                      style={[
+                        styles.tableChipText,
+                        { marginLeft: 4 },
+                        selectedTableForOrder?.isTakeaway
+                          ? styles.tableChipTextSelected
+                          : { color: colors.orange },
+                      ]}
+                    >
+                      สั่งกลับบ้าน
+                    </Text>
+                  </TouchableOpacity>
+
                   {tables.map((t) => {
                     const isSelected = selectedTableForOrder?.id === t.id;
                     const isOccupied = t.status === 'occupied';
@@ -2007,7 +2598,11 @@ export default function StaffMainScreen({ store, onBack }) {
                           <Text style={styles.menuPrice}>฿{item.price}</Text>
                           <View style={styles.btnAddMenu}>
                             <Icon name="add" size={14} color={colors.primary} />
-                            <Text style={styles.btnAddMenuText}>เพิ่ม</Text>
+                            <Text style={styles.btnAddMenuText}>
+                              {Array.isArray(item.option_groups) && item.option_groups.length > 0
+                                ? 'เลือกตัวเลือก'
+                                : 'เพิ่ม'}
+                            </Text>
                           </View>
                         </View>
                       </TouchableOpacity>
@@ -2019,14 +2614,32 @@ export default function StaffMainScreen({ store, onBack }) {
               {/* แถบตะกร้าด้านล่าง (Bottom Cart Bar) */}
               {cart.length > 0 && (
                 <View style={styles.cartBottomBar}>
-                  <View style={{ flex: 1 }}>
-                    <Text style={styles.cartBarTable}>
-                      {selectedTableForOrder?.table_number || 'ยังไม่ได้เลือกโต๊ะ'}
-                    </Text>
+                  <TouchableOpacity
+                    style={{ flex: 1, paddingRight: 10 }}
+                    activeOpacity={0.75}
+                    onPress={() => setCartModalVisible(true)}
+                  >
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                      <Text style={styles.cartBarTable} numberOfLines={1}>
+                        {selectedTableForOrder?.table_number || 'ยังไม่ได้เลือกโต๊ะ'}
+                      </Text>
+                      <View
+                        style={{
+                          backgroundColor: 'rgba(255,255,255,0.18)',
+                          paddingHorizontal: 7,
+                          paddingVertical: 2,
+                          borderRadius: 999,
+                        }}
+                      >
+                        <Text style={{ color: '#FFFFFF', fontSize: 10, fontWeight: '700' }}>
+                          ดู/แก้ไขตะกร้า
+                        </Text>
+                      </View>
+                    </View>
                     <Text style={styles.cartBarSummary}>
-                      รวม {cart.reduce((s, i) => s + i.qty, 0)} รายการ • ฿{cartTotalAmount.toFixed(2)}
+                      รวม {cart.reduce((s, i) => s + i.qty, 0)} รายการ • ฿{formatBaht(cartTotalAmount)}
                     </Text>
-                  </View>
+                  </TouchableOpacity>
 
                   <TouchableOpacity
                     style={styles.btnSubmitOrder}
@@ -2113,7 +2726,7 @@ export default function StaffMainScreen({ store, onBack }) {
                         <View style={styles.tableSubStatusOrdered}>
                           <Icon name="restaurant-outline" size={11} color={colors.primaryDeep} />
                           <Text style={styles.tableSubStatusOrderedText}>
-                            สั่งอาหารแล้ว ({tableOrders.length} รอบ • ฿{tableTotal.toFixed(0)})
+                            สั่งอาหารแล้ว ({tableOrders.length} รอบ • ฿{formatBaht(tableTotal)})
                           </Text>
                         </View>
                       )}
@@ -2127,6 +2740,40 @@ export default function StaffMainScreen({ store, onBack }) {
                             </Text>
                           </View>
                         </View>
+                      )}
+
+                      {/* ปุ่มเปิดโต๊ะ (ปลดล็อก QR โต๊ะเดิมให้ลูกค้าสั่งได้) สำหรับโต๊ะว่าง */}
+                      {!isOccupied && (
+                        <TouchableOpacity
+                          disabled={openingTableId === table.id}
+                          style={{
+                            flexDirection: 'row',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            gap: 5,
+                            marginTop: 8,
+                            paddingHorizontal: 12,
+                            paddingVertical: 6,
+                            borderRadius: 999,
+                            backgroundColor: colors.primary,
+                            opacity: openingTableId === table.id ? 0.6 : 1,
+                          }}
+                          onPress={(e) => {
+                            if (e && e.stopPropagation) e.stopPropagation();
+                            handleOpenTable(table);
+                          }}
+                        >
+                          {openingTableId === table.id ? (
+                            <ActivityIndicator size="small" color="#FFFFFF" />
+                          ) : (
+                            <>
+                              <Icon name="lock-open-outline" size={13} color="#FFFFFF" />
+                              <Text style={{ color: '#FFFFFF', fontSize: 12, fontWeight: '800' }}>
+                                เปิดโต๊ะ (ปลดล็อก QR)
+                              </Text>
+                            </>
+                          )}
+                        </TouchableOpacity>
                       )}
 
                       {/* ปุ่มเคลียร์โต๊ะว่าง แสดงในทุกโต๊ะที่มีลูกค้า */}
@@ -2179,7 +2826,7 @@ export default function StaffMainScreen({ store, onBack }) {
               <View style={styles.amountBreakdownRow}>
                 <Text style={styles.modalSubAmountLabel}>ยอดรวมอาหาร:</Text>
                 <Text style={styles.modalSubAmountVal}>
-                  ฿{currentCheckoutBreakdown.subtotal.toFixed(2)}
+                  ฿{formatBaht(currentCheckoutBreakdown.subtotal)}
                 </Text>
               </View>
               {currentCheckoutBreakdown.serviceCharge > 0 && (
@@ -2188,7 +2835,7 @@ export default function StaffMainScreen({ store, onBack }) {
                     Service Charge ({restaurantPaymentInfo?.service_charge_rate}%):
                   </Text>
                   <Text style={styles.modalSubAmountVal}>
-                    +฿{currentCheckoutBreakdown.serviceCharge.toFixed(2)}
+                    +฿{formatBaht(currentCheckoutBreakdown.serviceCharge)}
                   </Text>
                 </View>
               )}
@@ -2198,7 +2845,7 @@ export default function StaffMainScreen({ store, onBack }) {
                     VAT ({restaurantPaymentInfo?.vat_rate}%):
                   </Text>
                   <Text style={styles.modalSubAmountVal}>
-                    +฿{currentCheckoutBreakdown.vat.toFixed(2)}
+                    +฿{formatBaht(currentCheckoutBreakdown.vat)}
                   </Text>
                 </View>
               )}
@@ -2206,7 +2853,7 @@ export default function StaffMainScreen({ store, onBack }) {
               <View style={styles.amountBreakdownRow}>
                 <Text style={styles.modalAmountLabel}>ยอดสุทธิที่ต้องชำระ:</Text>
                 <Text style={styles.modalAmountVal}>
-                  ฿{currentCheckoutBreakdown.grandTotal.toFixed(2)}
+                  ฿{formatBaht(currentCheckoutBreakdown.grandTotal)}
                 </Text>
               </View>
             </View>
@@ -2375,7 +3022,7 @@ export default function StaffMainScreen({ store, onBack }) {
                     <Icon name="alert-circle-outline" size={24} color={colors.warning} />
                     <Text style={styles.noPromptPayWarningTitle}>ยังไม่ได้ตั้งค่าพร้อมเพย์</Text>
                     <Text style={styles.noPromptPayWarningDesc}>
-                      ร้านค้านี้ยังไม่ได้ระบุหมายเลขพร้อมเพย์ กรุณาแจ้งผู้จัดการร้านให้ตั้งค่าในเมนู "ตั้งค่าการรับเงิน"
+                      ร้านค้านี้ยังไม่ได้ระบุหมายเลขพร้อมเพย์ กรุณาแจ้งผู้จัดการร้านให้ตั้งค่าในเมนู "ตั้งค่าพร้อมเพย์ & ภาษี"
                     </Text>
                   </View>
                 )}
@@ -2409,13 +3056,13 @@ export default function StaffMainScreen({ store, onBack }) {
                   <View style={styles.changeBox}>
                     <Text style={styles.changeLabel}>เงินทอน:</Text>
                     <Text style={styles.changeAmount}>
-                      ฿{(parseFloat(cashReceived) - currentCheckoutBreakdown.grandTotal).toFixed(2)}
+                      ฿{formatBaht(parseFloat(cashReceived) - currentCheckoutBreakdown.grandTotal)}
                     </Text>
                   </View>
                 ) : (
                   parseFloat(cashReceived) > 0 && (
                     <Text style={styles.cashShortageWarning}>
-                      ยังขาดอีก ฿{(currentCheckoutBreakdown.grandTotal - parseFloat(cashReceived)).toFixed(2)}
+                      ยังขาดอีก ฿{formatBaht(currentCheckoutBreakdown.grandTotal - parseFloat(cashReceived))}
                     </Text>
                   )
                 )}
@@ -2509,118 +3156,6 @@ export default function StaffMainScreen({ store, onBack }) {
       </Modal>
 
       {/* ========================================================= */}
-      {/* MODAL 3: แยกบิลชำระเงิน (Split Bill Modal) */}
-      {/* ========================================================= */}
-      <Modal visible={splitBillModalVisible} transparent animationType="slide">
-        <View style={styles.modalOverlay}>
-          <View style={styles.modalCard}>
-            <View style={styles.modalHeaderCenterRow}>
-              <Icon name="git-branch-outline" size={20} color={colors.primary} />
-              <Text style={[styles.modalTitle, { marginLeft: 6 }]}>แยกบิลชำระเงิน (Split Bill)</Text>
-            </View>
-            <Text style={styles.modalSubtitle}>
-              {getTableName(selectedOrderForSplit?.table_id)} • ยอดสุทธิ ฿{Number(currentSplitBreakdown.grandTotal || 0).toFixed(2)}
-            </Text>
-
-            {selectedOrderForSplit?.unservedCount > 0 && (
-              <View style={styles.unservedWarningBanner}>
-                <Icon name="warning-outline" size={15} color={colors.warning} />
-                <Text style={styles.unservedWarningText}>
-                  แจ้งเตือน: โต๊ะนี้ยังมีออเดอร์ที่ยังเสิร์ฟไม่ครบ ({selectedOrderForSplit.unservedCount} รอบ)
-                </Text>
-              </View>
-            )}
-
-            {/* โหมดแยกบิล: หารเท่ากัน */}
-            <View style={styles.splitBox}>
-              <Text style={styles.splitBoxLabel}>จำนวนคนที่ต้องการหาร:</Text>
-              <View style={styles.personCounterRow}>
-                <TouchableOpacity
-                  style={styles.personCountBtn}
-                  onPress={() => setSplitPersonCount(Math.max(2, splitPersonCount - 1))}
-                >
-                  <Icon name="remove" size={18} color={colors.text} />
-                </TouchableOpacity>
-
-                <Text style={styles.personCountText}>{splitPersonCount} คน</Text>
-
-                <TouchableOpacity
-                  style={styles.personCountBtn}
-                  onPress={() => setSplitPersonCount(Math.min(10, splitPersonCount + 1))}
-                >
-                  <Icon name="add" size={18} color={colors.text} />
-                </TouchableOpacity>
-              </View>
-
-              {/* ยอดที่ต้องจ่ายต่อคน */}
-              <View style={styles.splitPerPersonBox}>
-                <Text style={styles.splitPerPersonLabel}>ยอดที่ต้องชำระต่อคน:</Text>
-                <Text style={styles.splitPerPersonAmount}>฿{splitAmountPerPerson}</Text>
-              </View>
-
-              {/* สถานะคนที่จ่ายแล้ว */}
-              <View style={styles.splitProgressBox}>
-                <Text style={styles.splitProgressText}>
-                  ความคืบหน้า: จ่ายแล้ว {paidSplitsCount} จาก {splitPersonCount} คน
-                </Text>
-                <View style={styles.splitProgressBarBg}>
-                  <View
-                    style={[
-                      styles.splitProgressBarFill,
-                      { width: `${(paidSplitsCount / splitPersonCount) * 100}%` },
-                    ]}
-                  />
-                </View>
-              </View>
-
-              {/* QR Code สำหรับคนที่กำลังจ่ายยอดนี้ */}
-              <View style={styles.splitQrBox}>
-                <QRCode
-                  value={
-                    restaurantPaymentInfo?.promptpay_id
-                      ? generatePromptPayPayload(
-                          restaurantPaymentInfo.promptpay_id,
-                          splitAmountPerPerson
-                        ) || `PROMPTPAY|${restaurantId}|${splitAmountPerPerson}`
-                      : `PROMPTPAY|${restaurantId}|${splitAmountPerPerson}`
-                  }
-                  size={130}
-                />
-                <Text style={styles.qrPromptHint}>สแกนจ่ายยอดนี้: ฿{splitAmountPerPerson}</Text>
-                {restaurantPaymentInfo?.promptpay_id ? (
-                  <Text style={styles.splitPromptPayMeta}>
-                    พร้อมเพย์: {formatPromptPayDisplay(restaurantPaymentInfo.promptpay_id)}
-                    {restaurantPaymentInfo.promptpay_name ? ` (${restaurantPaymentInfo.promptpay_name})` : ''}
-                  </Text>
-                ) : null}
-              </View>
-            </View>
-
-            <View style={styles.modalActionRow}>
-              <TouchableOpacity
-                style={styles.modalCancelBtn}
-                onPress={() => setSplitBillModalVisible(false)}
-              >
-                <Text style={styles.modalCancelBtnText}>ปิด</Text>
-              </TouchableOpacity>
-
-              <TouchableOpacity
-                style={styles.modalConfirmBtn}
-                onPress={handlePayOneEqualSplit}
-              >
-                <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-                  <Icon name="checkmark-circle-outline" size={16} color={colors.textOnPrimary} />
-                  <Text style={styles.modalConfirmBtnText}>
-                    บันทึกรับเงินคนที่ {paidSplitsCount + 1}
-                  </Text>
-                </View>
-              </TouchableOpacity>
-            </View>
-          </View>
-        </View>
-      </Modal>
-
-      {/* ========================================================= */}
       {/* MODAL 4: ยืนยันการเคลียร์โต๊ะว่าง (Confirm Clear Table Modal) */}
       {/* ========================================================= */}
       <Modal visible={!!tableToClear} transparent animationType="fade">
@@ -2649,7 +3184,7 @@ export default function StaffMainScreen({ store, onBack }) {
               >
                 <Text style={{ fontSize: 13, fontWeight: '700', color: colors.dangerDark, textAlign: 'center' }}>
                   โต๊ะนี้มีออเดอร์ค้างอยู่ {tableToClear.tableOrders.length} รอบ (รวม ฿
-                  {Number(tableToClear.tableTotal || 0).toFixed(2)})
+                  {formatBaht(tableToClear.tableTotal)})
                 </Text>
                 <Text style={{ fontSize: 12, color: colors.dangerDark, textAlign: 'center', marginTop: 4 }}>
                   หากยืนยันเคลียร์โต๊ะ ระบบจะยกเลิกออเดอร์ที่ค้างอยู่ของโต๊ะนี้ทั้งหมด และดีดลิงก์ลูกค้าออกทันที
@@ -2743,13 +3278,15 @@ export default function StaffMainScreen({ store, onBack }) {
                       {lastCompletedReceipt.memberName} ({formatPromptPayDisplay(lastCompletedReceipt.memberPhone)})
                     </Text>
                   </View>
-                  <View style={styles.receiptMetaRow}>
-                    <Text style={styles.receiptMetaLabel}>ประวัติใช้บริการรวม:</Text>
-                    <Text style={styles.receiptMetaVal}>
-                      ครั้งที่ {lastCompletedReceipt.memberVisits} • สะสม ฿
-                      {Number(lastCompletedReceipt.memberTotalSpent || 0).toFixed(2)}
-                    </Text>
-                  </View>
+                  {lastCompletedReceipt?.memberVisits != null ? (
+                    <View style={styles.receiptMetaRow}>
+                      <Text style={styles.receiptMetaLabel}>ประวัติใช้บริการรวม:</Text>
+                      <Text style={styles.receiptMetaVal}>
+                        ครั้งที่ {lastCompletedReceipt.memberVisits} • สะสม ฿
+                        {formatBaht(lastCompletedReceipt.memberTotalSpent)}
+                      </Text>
+                    </View>
+                  ) : null}
                 </>
               ) : null}
 
@@ -2767,7 +3304,7 @@ export default function StaffMainScreen({ store, onBack }) {
                   </View>
                   <Text style={styles.receiptItemQty}>x{item.quantity}</Text>
                   <Text style={styles.receiptItemPrice}>
-                    ฿{(item.quantity * item.price_per_item).toFixed(2)}
+                    ฿{formatBaht(item.quantity * item.price_per_item)}
                   </Text>
                 </View>
               ))}
@@ -2778,7 +3315,7 @@ export default function StaffMainScreen({ store, onBack }) {
               <View style={styles.receiptSummaryRow}>
                 <Text style={styles.receiptSummaryLabel}>ยอดรวม (Subtotal):</Text>
                 <Text style={styles.receiptSummaryVal}>
-                  ฿{Number(lastCompletedReceipt?.subtotal || 0).toFixed(2)}
+                  ฿{formatBaht(lastCompletedReceipt?.subtotal)}
                 </Text>
               </View>
 
@@ -2788,7 +3325,7 @@ export default function StaffMainScreen({ store, onBack }) {
                     ค่าบริการ Service Charge ({lastCompletedReceipt?.serviceChargeRate}%):
                   </Text>
                   <Text style={styles.receiptSummaryVal}>
-                    ฿{Number(lastCompletedReceipt.serviceCharge).toFixed(2)}
+                    ฿{formatBaht(lastCompletedReceipt.serviceCharge)}
                   </Text>
                 </View>
               )}
@@ -2799,7 +3336,7 @@ export default function StaffMainScreen({ store, onBack }) {
                     ภาษีมูลค่าเพิ่ม VAT ({lastCompletedReceipt?.vatRate}%):
                   </Text>
                   <Text style={styles.receiptSummaryVal}>
-                    ฿{Number(lastCompletedReceipt.vat).toFixed(2)}
+                    ฿{formatBaht(lastCompletedReceipt.vat)}
                   </Text>
                 </View>
               )}
@@ -2807,7 +3344,7 @@ export default function StaffMainScreen({ store, onBack }) {
               <View style={[styles.receiptSummaryRow, styles.receiptGrandTotalRow]}>
                 <Text style={styles.receiptGrandTotalLabel}>ยอดสุทธิ (Total):</Text>
                 <Text style={styles.receiptGrandTotalVal}>
-                  ฿{Number(lastCompletedReceipt?.grandTotal || 0).toFixed(2)}
+                  ฿{formatBaht(lastCompletedReceipt?.grandTotal)}
                 </Text>
               </View>
 
@@ -2828,13 +3365,13 @@ export default function StaffMainScreen({ store, onBack }) {
                   <View style={styles.receiptMetaRow}>
                     <Text style={styles.receiptMetaLabel}>รับเงินสดมา:</Text>
                     <Text style={styles.receiptMetaVal}>
-                      ฿{Number(lastCompletedReceipt?.paymentAmount || 0).toFixed(2)}
+                      ฿{formatBaht(lastCompletedReceipt?.paymentAmount)}
                     </Text>
                   </View>
                   <View style={styles.receiptMetaRow}>
                     <Text style={styles.receiptMetaLabel}>เงินทอน:</Text>
                     <Text style={[styles.receiptMetaVal, { color: colors.success, fontWeight: '700' }]}>
-                      ฿{Number(lastCompletedReceipt?.changeAmount || 0).toFixed(2)}
+                      ฿{formatBaht(lastCompletedReceipt?.changeAmount)}
                     </Text>
                   </View>
                 </>
@@ -2849,17 +3386,41 @@ export default function StaffMainScreen({ store, onBack }) {
               <TouchableOpacity
                 style={styles.receiptPrintBtn}
                 activeOpacity={0.7}
-                onPress={() => {
-                  if (Platform.OS === 'web' && typeof window !== 'undefined') {
-                    window.print();
-                  } else {
-                    showNotice('พิมพ์ใบเสร็จ', 'ส่งคำสั่งพิมพ์ใบเสร็จเรียบร้อยแล้ว');
-                  }
-                }}
+                disabled={btPrinting}
+                onPress={() => handlePrintThermalReceipt(lastCompletedReceipt)}
               >
-                <Icon name="print-outline" size={18} color={colors.primary} />
-                <Text style={styles.receiptPrintBtnText}>พิมพ์สลิป</Text>
+                {btPrinting ? (
+                  <ActivityIndicator size="small" color={colors.primary} />
+                ) : (
+                  <>
+                    <Icon name={Platform.OS === 'web' ? 'print-outline' : 'bluetooth-outline'} size={17} color={colors.primary} />
+                    <Text style={styles.receiptPrintBtnText}>
+                      {Platform.OS === 'web' ? 'พิมพ์สลิป' : 'พิมพ์ BT'}
+                    </Text>
+                  </>
+                )}
               </TouchableOpacity>
+
+              {Platform.OS === 'web' && (
+                <TouchableOpacity
+                  style={styles.receiptPrintBtn}
+                  activeOpacity={0.7}
+                  onPress={() => handleSaveReceiptImage(lastCompletedReceipt)}
+                >
+                  <Icon name="image-outline" size={17} color={colors.primaryDark} />
+                  <Text style={styles.receiptPrintBtnText}>บันทึกรูป</Text>
+                </TouchableOpacity>
+              )}
+
+              {Platform.OS !== 'web' && (
+                <TouchableOpacity
+                  style={[styles.receiptPrintBtn, { flex: 0, paddingHorizontal: 12 }]}
+                  activeOpacity={0.7}
+                  onPress={handleOpenBluetoothModal}
+                >
+                  <Icon name="settings-outline" size={18} color={colors.textSecondary} />
+                </TouchableOpacity>
+              )}
 
               <TouchableOpacity
                 style={styles.receiptDoneBtn}
@@ -2876,6 +3437,789 @@ export default function StaffMainScreen({ store, onBack }) {
           </View>
         </View>
       </Modal>
+
+      {/* Modal ตรวจสอบและแก้ไขตะกร้ารับออเดอร์ (Take Order Cart) */}
+      <Modal
+        visible={cartModalVisible}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setCartModalVisible(false)}
+      >
+        <View
+          style={{
+            flex: 1,
+            backgroundColor: 'rgba(15, 23, 42, 0.5)',
+            justifyContent: 'center',
+            alignItems: 'center',
+            padding: 16,
+          }}
+        >
+          <View
+            style={{
+              width: '100%',
+              maxWidth: 480,
+              maxHeight: '85%',
+              backgroundColor: colors.surface,
+              borderRadius: radius.lg,
+              overflow: 'hidden',
+              ...shadow.raised,
+            }}
+          >
+            <View
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                paddingHorizontal: 16,
+                paddingVertical: 14,
+                borderBottomWidth: 1,
+                borderBottomColor: colors.border,
+              }}
+            >
+              <View style={{ flex: 1 }}>
+                <Text style={{ fontSize: 16, fontWeight: '800', color: colors.text }}>
+                  รายการในตะกร้า ({cart.reduce((s, i) => s + i.qty, 0)} รายการ)
+                </Text>
+                <Text style={{ fontSize: 12, color: colors.textMuted, marginTop: 2 }}>
+                  โต๊ะ: {selectedTableForOrder?.table_number || 'ยังไม่ได้เลือกโต๊ะ'}
+                </Text>
+              </View>
+              <TouchableOpacity
+                onPress={() => setCartModalVisible(false)}
+                style={{
+                  width: 32,
+                  height: 32,
+                  borderRadius: 16,
+                  backgroundColor: colors.surfaceMuted,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+              >
+                <Icon name="close" size={18} color={colors.textSecondary} />
+              </TouchableOpacity>
+            </View>
+
+            <ScrollView style={{ maxHeight: 380 }} contentContainerStyle={{ padding: 16, gap: 12 }}>
+              {cart.length === 0 ? (
+                <Text style={{ textAlign: 'center', color: colors.textMuted, paddingVertical: 24 }}>
+                  ไม่มีรายการในตะกร้า
+                </Text>
+              ) : (
+                cart.map((item) => {
+                  const itemKey = item.cartKey || item.id;
+                  return (
+                    <View
+                      key={itemKey}
+                      style={{
+                        backgroundColor: colors.bg,
+                        borderRadius: radius.md,
+                        borderWidth: 1,
+                        borderColor: colors.border,
+                        padding: 12,
+                      }}
+                    >
+                      <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                        <View style={{ flex: 1 }}>
+                          <Text style={{ fontSize: 14, fontWeight: '700', color: colors.text }}>
+                            {item.displayName || item.name}
+                          </Text>
+                          <Text style={{ fontSize: 12, color: colors.primary, fontWeight: '700', marginTop: 2 }}>
+                            ฿{formatBaht(item.price)} × {item.qty} = ฿
+                            {formatBaht((Number(item.price) || 0) * item.qty)}
+                          </Text>
+                        </View>
+
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                          <TouchableOpacity
+                            onPress={() => handleUpdateCartQty(itemKey, -1)}
+                            style={{
+                              width: 30,
+                              height: 30,
+                              borderRadius: 8,
+                              backgroundColor: colors.surface,
+                              borderWidth: 1,
+                              borderColor: colors.borderStrong,
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                            }}
+                          >
+                            <Icon
+                              name={item.qty <= 1 ? 'trash-outline' : 'remove'}
+                              size={15}
+                              color={item.qty <= 1 ? colors.danger : colors.text}
+                            />
+                          </TouchableOpacity>
+                          <Text style={{ minWidth: 22, textAlign: 'center', fontWeight: '800', fontSize: 14, color: colors.text }}>
+                            {item.qty}
+                          </Text>
+                          <TouchableOpacity
+                            onPress={() => handleUpdateCartQty(itemKey, 1)}
+                            style={{
+                              width: 30,
+                              height: 30,
+                              borderRadius: 8,
+                              backgroundColor: colors.primarySoft,
+                              borderWidth: 1,
+                              borderColor: colors.primary,
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                            }}
+                          >
+                            <Icon name="add" size={16} color={colors.primary} />
+                          </TouchableOpacity>
+                        </View>
+                      </View>
+
+                      <View style={{ marginTop: 8 }}>
+                        <Text style={{ fontSize: 11, fontWeight: '600', color: colors.textMuted, marginBottom: 4 }}>
+                          หมายเหตุให้ครัว (ไม่บังคับ)
+                        </Text>
+                        <TextInput
+                          value={item.note || ''}
+                          onChangeText={(txt) => handleUpdateCartNote(itemKey, txt)}
+                          placeholder="เช่น ไม่ใส่ผัก, เผ็ดน้อย, แยกน้ำ"
+                          placeholderTextColor={colors.textFaint}
+                          style={{
+                            backgroundColor: colors.surface,
+                            borderWidth: 1,
+                            borderColor: colors.border,
+                            borderRadius: radius.sm,
+                            paddingHorizontal: 10,
+                            paddingVertical: 7,
+                            fontSize: 13,
+                            color: colors.text,
+                            ...(Platform.OS === 'web' ? { outlineStyle: 'none' } : {}),
+                          }}
+                        />
+                      </View>
+                    </View>
+                  );
+                })
+              )}
+            </ScrollView>
+
+            <View
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 10,
+                padding: 14,
+                borderTopWidth: 1,
+                borderBottomColor: colors.border,
+                borderTopColor: colors.border,
+                backgroundColor: colors.surface,
+              }}
+            >
+              <TouchableOpacity
+                onPress={handleClearCart}
+                style={{
+                  paddingHorizontal: 14,
+                  paddingVertical: 11,
+                  borderRadius: radius.md,
+                  backgroundColor: colors.dangerSoft,
+                  borderWidth: 1,
+                  borderColor: colors.dangerBorder,
+                }}
+              >
+                <Text style={{ color: colors.danger, fontWeight: '700', fontSize: 13 }}>ล้างตะกร้า</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                disabled={submittingOrder || cart.length === 0}
+                onPress={handleSubmitStaffOrder}
+                style={{
+                  flex: 1,
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 6,
+                  paddingVertical: 12,
+                  borderRadius: radius.md,
+                  backgroundColor: colors.primary,
+                  opacity: submittingOrder || cart.length === 0 ? 0.5 : 1,
+                }}
+              >
+                {submittingOrder ? (
+                  <ActivityIndicator size="small" color="#FFFFFF" />
+                ) : (
+                  <>
+                    <Icon name="send-outline" size={16} color="#FFFFFF" />
+                    <Text style={{ color: '#FFFFFF', fontWeight: '800', fontSize: 14 }}>
+                      ส่งเข้าครัว (฿{formatBaht(cartTotalAmount)})
+                    </Text>
+                  </>
+                )}
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Modal ยกเลิกรายการอาหารรายจาน (Void Item) */}
+      <Modal
+        visible={!!voidItemTarget}
+        transparent
+        animationType="fade"
+        onRequestClose={() => !voidingItem && setVoidItemTarget(null)}
+      >
+        <View
+          style={{
+            flex: 1,
+            backgroundColor: 'rgba(15, 23, 42, 0.5)',
+            justifyContent: 'center',
+            alignItems: 'center',
+            padding: 16,
+          }}
+        >
+          <View
+            style={{
+              width: '100%',
+              maxWidth: 420,
+              backgroundColor: colors.surface,
+              borderRadius: radius.lg,
+              padding: 18,
+              ...shadow.raised,
+            }}
+          >
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 8 }}>
+              <Icon name="alert-circle-outline" size={22} color={colors.danger} />
+              <Text style={{ fontSize: 16, fontWeight: '800', color: colors.text }}>
+                ยืนยันยกเลิกรายการอาหาร
+              </Text>
+            </View>
+            <Text style={{ fontSize: 13, color: colors.textSecondary, marginBottom: 12 }}>
+              รายการ: <Text style={{ fontWeight: '800', color: colors.text }}>{voidItemTarget?.item_name}</Text> (x
+              {voidItemTarget?.quantity || 1})
+            </Text>
+
+            <Text style={{ fontSize: 12, fontWeight: '700', color: colors.textMuted, marginBottom: 6 }}>
+              เลือกเหตุผลด่วน:
+            </Text>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 12 }}>
+              {['ลูกค้าขอยกเลิก', 'วัตถุดิบหมด', 'คีย์รายการผิด', 'ทำผิดสูตร'].map((preset) => (
+                <TouchableOpacity
+                  key={preset}
+                  onPress={() => setVoidReasonInput(preset)}
+                  style={{
+                    paddingHorizontal: 10,
+                    paddingVertical: 5,
+                    borderRadius: 999,
+                    backgroundColor:
+                      voidReasonInput === preset ? colors.dangerSoft : colors.surfaceMuted,
+                    borderWidth: 1,
+                    borderColor:
+                      voidReasonInput === preset ? colors.danger : colors.border,
+                  }}
+                >
+                  <Text
+                    style={{
+                      fontSize: 12,
+                      fontWeight: '600',
+                      color: voidReasonInput === preset ? colors.danger : colors.textSecondary,
+                    }}
+                  >
+                    {preset}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+
+            <Text style={{ fontSize: 12, fontWeight: '700', color: colors.textMuted, marginBottom: 4 }}>
+              เหตุผลการยกเลิก (บันทึกประวัติ):
+            </Text>
+            <TextInput
+              value={voidReasonInput}
+              onChangeText={setVoidReasonInput}
+              placeholder="ระบุเหตุผล (เช่น ลูกค้าขอยกเลิก)"
+              placeholderTextColor={colors.textFaint}
+              editable={!voidingItem}
+              style={{
+                backgroundColor: colors.bg,
+                borderWidth: 1,
+                borderColor: colors.borderStrong,
+                borderRadius: radius.md,
+                paddingHorizontal: 12,
+                paddingVertical: 9,
+                fontSize: 14,
+                color: colors.text,
+                marginBottom: 16,
+                ...(Platform.OS === 'web' ? { outlineStyle: 'none' } : {}),
+              }}
+            />
+
+            <View style={{ flexDirection: 'row', gap: 10 }}>
+              <TouchableOpacity
+                disabled={voidingItem}
+                onPress={() => setVoidItemTarget(null)}
+                style={{
+                  flex: 1,
+                  paddingVertical: 11,
+                  borderRadius: radius.md,
+                  backgroundColor: colors.surfaceMuted,
+                  alignItems: 'center',
+                }}
+              >
+                <Text style={{ fontWeight: '700', color: colors.textSecondary }}>ปิด</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                disabled={voidingItem}
+                onPress={handleConfirmVoidItem}
+                style={{
+                  flex: 1,
+                  paddingVertical: 11,
+                  borderRadius: radius.md,
+                  backgroundColor: colors.danger,
+                  alignItems: 'center',
+                  opacity: voidingItem ? 0.6 : 1,
+                }}
+              >
+                {voidingItem ? (
+                  <ActivityIndicator size="small" color="#FFFFFF" />
+                ) : (
+                  <Text style={{ fontWeight: '800', color: '#FFFFFF' }}>ยืนยันยกเลิกจานนี้</Text>
+                )}
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Modal จัดการเมนูหมด (86) สำหรับพนักงานครัวและแคชเชียร์ */}
+      <Modal
+        visible={menu86ModalVisible}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setMenu86ModalVisible(false)}
+      >
+        <View
+          style={{
+            flex: 1,
+            backgroundColor: 'rgba(15, 23, 42, 0.5)',
+            justifyContent: 'center',
+            alignItems: 'center',
+            padding: 16,
+          }}
+        >
+          <View
+            style={{
+              width: '100%',
+              maxWidth: 480,
+              maxHeight: '85%',
+              backgroundColor: colors.surface,
+              borderRadius: radius.lg,
+              overflow: 'hidden',
+              ...shadow.raised,
+            }}
+          >
+            <View
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                paddingHorizontal: 16,
+                paddingVertical: 14,
+                borderBottomWidth: 1,
+                borderBottomColor: colors.border,
+              }}
+            >
+              <View style={{ flex: 1 }}>
+                <Text style={{ fontSize: 16, fontWeight: '800', color: colors.text }}>
+                  จัดการเมนูหมดชั่วคราว (86)
+                </Text>
+                <Text style={{ fontSize: 12, color: colors.textMuted, marginTop: 2 }}>
+                  กดสลับสถานะเพื่อซ่อน/เปิดเมนูบนหน้าจอลูกค้าทันที
+                </Text>
+              </View>
+              <TouchableOpacity
+                onPress={() => setMenu86ModalVisible(false)}
+                style={{
+                  width: 32,
+                  height: 32,
+                  borderRadius: 16,
+                  backgroundColor: colors.surfaceMuted,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+              >
+                <Icon name="close" size={18} color={colors.textSecondary} />
+              </TouchableOpacity>
+            </View>
+
+            <View style={{ paddingHorizontal: 16, paddingTop: 12 }}>
+              <TextInput
+                value={menu86Search}
+                onChangeText={setMenu86Search}
+                placeholder="ค้นหาชื่อเมนูอาหาร..."
+                placeholderTextColor={colors.textFaint}
+                style={{
+                  backgroundColor: colors.bg,
+                  borderWidth: 1,
+                  borderColor: colors.border,
+                  borderRadius: radius.md,
+                  paddingHorizontal: 12,
+                  paddingVertical: 9,
+                  fontSize: 14,
+                  color: colors.text,
+                  ...(Platform.OS === 'web' ? { outlineStyle: 'none' } : {}),
+                }}
+              />
+            </View>
+
+            <ScrollView contentContainerStyle={{ padding: 16, gap: 8 }}>
+              {allMenus
+                .filter((m) =>
+                  !menu86Search.trim()
+                    ? true
+                    : String(m.name || '')
+                        .toLowerCase()
+                        .includes(menu86Search.trim().toLowerCase())
+                )
+                .map((m) => {
+                  const isAvail = m.is_available !== false;
+                  const busy = togglingMenuId === m.id;
+                  return (
+                    <View
+                      key={m.id}
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 10,
+                        padding: 12,
+                        borderRadius: radius.md,
+                        backgroundColor: isAvail ? colors.bg : colors.dangerSoft,
+                        borderWidth: 1,
+                        borderColor: isAvail ? colors.border : colors.dangerBorder,
+                      }}
+                    >
+                      <View style={{ flex: 1 }}>
+                        <Text
+                          style={{
+                            fontSize: 14,
+                            fontWeight: '700',
+                            color: isAvail ? colors.text : colors.dangerDark,
+                          }}
+                        >
+                          {m.name}
+                        </Text>
+                        <Text style={{ fontSize: 12, color: colors.textMuted }}>
+                          {m.category || 'ทั่วไป'} • ฿{Number(m.price || 0).toFixed(0)}
+                        </Text>
+                      </View>
+                      <TouchableOpacity
+                        disabled={busy}
+                        onPress={() => handleToggleMenu86(m)}
+                        style={{
+                          paddingHorizontal: 12,
+                          paddingVertical: 7,
+                          borderRadius: 999,
+                          backgroundColor: isAvail ? colors.primary : colors.danger,
+                          opacity: busy ? 0.6 : 1,
+                        }}
+                      >
+                        {busy ? (
+                          <ActivityIndicator size="small" color="#FFFFFF" />
+                        ) : (
+                          <Text style={{ color: '#FFFFFF', fontSize: 12, fontWeight: '800' }}>
+                            {isAvail ? 'มีจำหน่าย' : 'หมดชั่วคราว'}
+                          </Text>
+                        )}
+                      </TouchableOpacity>
+                    </View>
+                  );
+                })}
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Modal ตั้งค่าเลือกเครื่องพิมพ์ใบเสร็จ Bluetooth (Android / iOS) */}
+      <Modal
+        visible={btModalVisible}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setBtModalVisible(false)}
+      >
+        <View
+          style={{
+            flex: 1,
+            backgroundColor: 'rgba(15, 23, 42, 0.5)',
+            justifyContent: 'center',
+            alignItems: 'center',
+            padding: 16,
+          }}
+        >
+          <View
+            style={{
+              width: '100%',
+              maxWidth: 440,
+              maxHeight: '80%',
+              backgroundColor: colors.surface,
+              borderRadius: radius.lg,
+              padding: 18,
+              ...shadow.raised,
+            }}
+          >
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                <Icon name="bluetooth-outline" size={20} color={colors.primary} />
+                <Text style={{ fontSize: 16, fontWeight: '800', color: colors.text }}>
+                  เครื่องพิมพ์ใบเสร็จ Bluetooth
+                </Text>
+              </View>
+              <TouchableOpacity onPress={() => setBtModalVisible(false)}>
+                <Icon name="close" size={20} color={colors.textSecondary} />
+              </TouchableOpacity>
+            </View>
+
+            {savedBtPrinter ? (
+              <View
+                style={{
+                  backgroundColor: colors.primarySoft,
+                  borderWidth: 1,
+                  borderColor: colors.primaryBorder,
+                  borderRadius: radius.md,
+                  padding: 10,
+                  marginBottom: 12,
+                }}
+              >
+                <Text style={{ fontSize: 12, color: colors.primaryDark, fontWeight: '700' }}>
+                  เครื่องพิมพ์ที่เลือกไว้: {savedBtPrinter.name} ({savedBtPrinter.address})
+                </Text>
+              </View>
+            ) : null}
+
+            {btScanning ? (
+              <View style={{ alignItems: 'center', paddingVertical: 24 }}>
+                <ActivityIndicator size="large" color={colors.primary} />
+                <Text style={{ marginTop: 8, color: colors.textMuted, fontSize: 13 }}>
+                  กำลังค้นหาเครื่องพิมพ์ Bluetooth ที่จับคู่ไว้...
+                </Text>
+              </View>
+            ) : btDevices.length > 0 ? (
+              <ScrollView style={{ maxHeight: 240 }} contentContainerStyle={{ gap: 8 }}>
+                {btDevices.map((dev) => (
+                  <TouchableOpacity
+                    key={dev.address}
+                    onPress={() => handleSelectBluetoothPrinter(dev)}
+                    style={{
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      padding: 12,
+                      borderRadius: radius.md,
+                      borderWidth: 1,
+                      borderColor:
+                        savedBtPrinter?.address === dev.address ? colors.primary : colors.border,
+                      backgroundColor:
+                        savedBtPrinter?.address === dev.address ? colors.primarySoft : colors.bg,
+                    }}
+                  >
+                    <View>
+                      <Text style={{ fontSize: 14, fontWeight: '700', color: colors.text }}>
+                        {dev.name}
+                      </Text>
+                      <Text style={{ fontSize: 12, color: colors.textMuted }}>{dev.address}</Text>
+                    </View>
+                    <Text style={{ fontSize: 12, fontWeight: '700', color: colors.primary }}>
+                      เลือกใช้งาน
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </ScrollView>
+            ) : (
+              <View
+                style={{
+                  backgroundColor: colors.bg,
+                  borderWidth: 1,
+                  borderColor: colors.border,
+                  borderRadius: radius.md,
+                  padding: 14,
+                }}
+              >
+                <Text style={{ fontSize: 13, color: colors.textSecondary, lineHeight: 20 }}>
+                  {btStatusMsg || 'ไม่พบเครื่องพิมพ์ Bluetooth'}
+                </Text>
+              </View>
+            )}
+
+            <View style={{ flexDirection: 'row', gap: 10, marginTop: 14 }}>
+              <TouchableOpacity
+                onPress={handleOpenBluetoothModal}
+                disabled={btScanning}
+                style={{
+                  flex: 1,
+                  paddingVertical: 10,
+                  borderRadius: radius.md,
+                  backgroundColor: colors.primarySoft,
+                  borderWidth: 1,
+                  borderColor: colors.primary,
+                  alignItems: 'center',
+                }}
+              >
+                <Text style={{ fontWeight: '700', color: colors.primaryDeep }}>ค้นหาใหม่</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                onPress={() => setBtModalVisible(false)}
+                style={{
+                  flex: 1,
+                  paddingVertical: 10,
+                  borderRadius: radius.md,
+                  backgroundColor: colors.surfaceMuted,
+                  alignItems: 'center',
+                }}
+              >
+                <Text style={{ fontWeight: '700', color: colors.textSecondary }}>ปิด</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Modal ยืนยันคืนเงินบิลที่ชำระแล้ว (Refund) */}
+      <Modal
+        visible={!!refundTargetBill}
+        transparent
+        animationType="fade"
+        onRequestClose={() => !refundingBill && setRefundTargetBill(null)}
+      >
+        <View
+          style={{
+            flex: 1,
+            backgroundColor: 'rgba(15, 23, 42, 0.5)',
+            justifyContent: 'center',
+            alignItems: 'center',
+            padding: 16,
+          }}
+        >
+          <View
+            style={{
+              width: '100%',
+              maxWidth: 420,
+              backgroundColor: colors.surface,
+              borderRadius: radius.lg,
+              padding: 18,
+              ...shadow.raised,
+            }}
+          >
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 8 }}>
+              <Icon name="return-down-back-outline" size={22} color={colors.danger} />
+              <Text style={{ fontSize: 16, fontWeight: '800', color: colors.text }}>
+                ยืนยันคืนเงินบิล #{refundTargetBill?.id}
+              </Text>
+            </View>
+            <Text style={{ fontSize: 13, color: colors.textSecondary, marginBottom: 12 }}>
+              ยอดเงินที่คืน:{' '}
+              <Text style={{ fontWeight: '800', color: colors.danger }}>
+                ฿{formatBaht(refundTargetBill?.total_amount)}
+              </Text>
+            </Text>
+
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 12 }}>
+              {['คิดเงินผิดวิธี', 'ลูกค้าขอยกเลิกบิล', 'โอนเงินไม่เข้า', 'รายการอาหารผิดพลาด'].map(
+                (preset) => (
+                  <TouchableOpacity
+                    key={preset}
+                    onPress={() => setRefundReasonInput(preset)}
+                    style={{
+                      paddingHorizontal: 10,
+                      paddingVertical: 5,
+                      borderRadius: 999,
+                      backgroundColor:
+                        refundReasonInput === preset ? colors.dangerSoft : colors.surfaceMuted,
+                      borderWidth: 1,
+                      borderColor: refundReasonInput === preset ? colors.danger : colors.border,
+                    }}
+                  >
+                    <Text
+                      style={{
+                        fontSize: 12,
+                        fontWeight: '600',
+                        color: refundReasonInput === preset ? colors.danger : colors.textSecondary,
+                      }}
+                    >
+                      {preset}
+                    </Text>
+                  </TouchableOpacity>
+                )
+              )}
+            </View>
+
+            <Text style={{ fontSize: 12, fontWeight: '700', color: colors.textMuted, marginBottom: 4 }}>
+              เหตุผลการคืนเงิน (บันทึกประวัติ):
+            </Text>
+            <TextInput
+              value={refundReasonInput}
+              onChangeText={setRefundReasonInput}
+              placeholder="ระบุเหตุผลการคืนเงิน"
+              placeholderTextColor={colors.textFaint}
+              editable={!refundingBill}
+              style={{
+                backgroundColor: colors.bg,
+                borderWidth: 1,
+                borderColor: colors.borderStrong,
+                borderRadius: radius.md,
+                paddingHorizontal: 12,
+                paddingVertical: 9,
+                fontSize: 14,
+                color: colors.text,
+                marginBottom: 16,
+                ...(Platform.OS === 'web' ? { outlineStyle: 'none' } : {}),
+              }}
+            />
+
+            <View style={{ flexDirection: 'row', gap: 10 }}>
+              <TouchableOpacity
+                disabled={refundingBill}
+                onPress={() => setRefundTargetBill(null)}
+                style={{
+                  flex: 1,
+                  paddingVertical: 11,
+                  borderRadius: radius.md,
+                  backgroundColor: colors.surfaceMuted,
+                  alignItems: 'center',
+                }}
+              >
+                <Text style={{ fontWeight: '700', color: colors.textSecondary }}>ยกเลิก</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                disabled={refundingBill}
+                onPress={handleConfirmRefund}
+                style={{
+                  flex: 1,
+                  paddingVertical: 11,
+                  borderRadius: radius.md,
+                  backgroundColor: colors.danger,
+                  alignItems: 'center',
+                  opacity: refundingBill ? 0.6 : 1,
+                }}
+              >
+                {refundingBill ? (
+                  <ActivityIndicator size="small" color="#FFFFFF" />
+                ) : (
+                  <Text style={{ fontWeight: '800', color: '#FFFFFF' }}>ยืนยันคืนเงิน</Text>
+                )}
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      <MenuOptionPickerModal
+        visible={!!optionPickerMenu}
+        menuItem={optionPickerMenu}
+        onClose={() => setOptionPickerMenu(null)}
+        onConfirm={handleConfirmOptionPicker}
+      />
+
+      <SupportChatModal
+        visible={supportChatVisible}
+        onClose={() => setSupportChatVisible(false)}
+        senderRole="staff"
+        restaurantId={restaurantId}
+        staffToken={store?.staffToken || null}
+        staffAccountId={store?.staffAccountId || null}
+        storeName={restaurantName}
+      />
     </SafeAreaView>
   );
 }
@@ -3291,9 +4635,11 @@ const styles = StyleSheet.create({
   },
   searchMenuInput: {
     flex: 1,
+    minWidth: 0,
     fontSize: fontSize.sm + 1,
     color: colors.text,
     marginLeft: 6,
+    ...(Platform.OS === 'web' ? { outlineStyle: 'none' } : {}),
   },
   catChip: { paddingVertical: 4, paddingHorizontal: 10, borderRadius: radius.pill, backgroundColor: colors.surfaceMuted },
   catChipActive: { backgroundColor: colors.primary },
@@ -3489,6 +4835,7 @@ const styles = StyleSheet.create({
     color: colors.text,
     backgroundColor: colors.surface,
     marginBottom: 8,
+    ...(Platform.OS === 'web' ? { outlineStyle: 'none' } : {}),
   },
   changeBox: { flexDirection: 'row', justifyContent: 'space-between', padding: 8, backgroundColor: colors.warningSoft, borderRadius: 6 },
   changeLabel: { fontSize: fontSize.sm + 1, fontWeight: '700', color: colors.warning },
@@ -3816,6 +5163,7 @@ const styles = StyleSheet.create({
   },
   memberPhoneInput: {
     flex: 1,
+    minWidth: 0,
     backgroundColor: colors.surface,
     borderWidth: 1,
     borderColor: colors.border,
@@ -3824,6 +5172,7 @@ const styles = StyleSheet.create({
     paddingVertical: 7,
     fontSize: fontSize.xs,
     color: colors.text,
+    ...(Platform.OS === 'web' ? { outlineStyle: 'none' } : {}),
   },
   memberLookupBtn: {
     backgroundColor: colors.primary,

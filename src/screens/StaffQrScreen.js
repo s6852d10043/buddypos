@@ -1,5 +1,5 @@
 // src/screens/StaffQrScreen.js
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   StyleSheet,
   Text,
@@ -8,60 +8,56 @@ import {
   SafeAreaView,
   StatusBar,
   ScrollView,
-  Alert,
   Platform,
   TextInput,
   ActivityIndicator,
   Modal,
-  Image,
-  Share,
+  Linking,
+  useWindowDimensions,
 } from 'react-native';
-import QRCode from 'react-native-qrcode-svg';
 import * as Clipboard from 'expo-clipboard';
+import QRCode from 'react-native-qrcode-svg';
 import { supabase } from '../lib/supabase';
 import Icon from '../theme/Icon';
 import { colors, spacing, radius, fontSize, shadow } from '../theme';
+import { showAppAlert, showAppConfirm } from '../components/AppDialogHost';
 
-const createRandomToken = () => {
-  if (typeof globalThis !== 'undefined' && globalThis.crypto && globalThis.crypto.randomUUID) {
-    return globalThis.crypto.randomUUID();
-  }
-  return (
-    Math.random().toString(36).substring(2, 12) +
-    '-' +
-    Date.now().toString(36) +
-    '-' +
-    Math.random().toString(36).substring(2, 10)
-  );
-};
+const LINE_OA_ID = process.env.EXPO_PUBLIC_LINE_OA_ID || '@866xwulm';
+const LINE_OA_URL = `https://line.me/R/ti/p/${LINE_OA_ID}`;
 
 export default function StaffQrScreen({ store, onBack }) {
+  const { width } = useWindowDimensions();
+  const isDesktop = width >= 768;
+
   const restaurantId = store?.id || store?.restaurantId;
   const [restaurantName, setRestaurantName] = useState(
     store?.name || store?.restaurantName || 'ร้านค้าของคุณ'
   );
-  const [storeLogoUrl, setStoreLogoUrl] = useState(store?.image_url || null);
+  const [storeCode, setStoreCode] = useState('');
+  const [staffAccounts, setStaffAccounts] = useState([]);
+  const [loadingStaff, setLoadingStaff] = useState(true);
+  const [roleFilter, setRoleFilter] = useState('all'); // 'all' | 'cashier' | 'kitchen'
 
-  const [selectedQrRole, setSelectedQrRole] = useState('cashier'); // 'cashier' | 'kitchen'
+  // Modal เพิ่ม/แก้ไขบัญชีพนักงาน
+  const [staffModalVisible, setStaffModalVisible] = useState(false);
+  const [editingStaff, setEditingStaff] = useState(null);
+  const [staffDisplayName, setStaffDisplayName] = useState('');
+  const [staffPhone, setStaffPhone] = useState('');
+  const [staffUsername, setStaffUsername] = useState('');
+  const [staffPassword, setStaffPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [staffRoleInput, setStaffRoleInput] = useState('cashier');
+  const [savingStaff, setSavingStaff] = useState(false);
+  const [focusedField, setFocusedField] = useState(null);
 
-  const buildStaffLink = (token, roleType = selectedQrRole) => {
-    const baseUrl =
-      Platform.OS === 'web' && typeof window !== 'undefined'
-        ? window.location.origin
-        : 'https://buddypos-beta.vercel.app';
-    return `${baseUrl}?store_id=${restaurantId || ''}&staff_token=${token}&staff_role=${roleType}`;
+  const formatPhoneDisplay = (raw) => {
+    const d = String(raw || '').replace(/[^0-9]/g, '').slice(0, 10);
+    if (d.length <= 3) return d;
+    if (d.length <= 6) return `${d.slice(0, 3)}-${d.slice(3)}`;
+    return `${d.slice(0, 3)}-${d.slice(3, 6)}-${d.slice(6)}`;
   };
 
-  const [staffToken, setStaffToken] = useState(null);
-  const [qrUrl, setQrUrl] = useState('');
-  const [qrRef, setQrRef] = useState(null);
-  const [loadingToken, setLoadingToken] = useState(true);
-  const [regenerating, setRegenerating] = useState(false);
-  const [confirmModalVisible, setConfirmModalVisible] = useState(false);
-
-  // Synchronous locks & lifecycle guards
   const isMountedRef = useRef(true);
-  const isRegeneratingRef = useRef(false);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -71,513 +67,945 @@ export default function StaffQrScreen({ store, onBack }) {
   }, []);
 
   useEffect(() => {
-    fetchCurrentStaffToken();
+    if (restaurantId) {
+      fetchStoreMeta();
+      fetchStaffAccounts();
+    }
   }, [restaurantId]);
 
-  // ดึง staff_token และ image_url ปัจจุบันของร้านจากฐานข้อมูล
-  const fetchCurrentStaffToken = async () => {
-    if (!restaurantId) {
-      if (isMountedRef.current) setLoadingToken(false);
-      return;
-    }
+  const fetchStoreMeta = async () => {
     try {
-      setLoadingToken(true);
       const { data, error } = await supabase
         .from('restaurants')
-        .select('name, image_url, staff_token')
+        .select('name, store_code')
         .eq('id', restaurantId)
         .maybeSingle();
-
-      if (error) throw error;
-      if (!isMountedRef.current) return;
-
-      if (data?.name) setRestaurantName(data.name);
-      if (data?.image_url !== undefined) setStoreLogoUrl(data.image_url || null);
-
-      let activeToken = data?.staff_token;
-      if (!activeToken) {
-        activeToken = createRandomToken();
-        await supabase
-          .from('restaurants')
-          .update({ staff_token: activeToken })
-          .eq('id', restaurantId);
+      if (!error && data && isMountedRef.current) {
+        if (data.name) setRestaurantName(data.name);
+        if (data.store_code) setStoreCode(data.store_code);
       }
-
-      if (!isMountedRef.current) return;
-      setStaffToken(activeToken);
-      setQrUrl(buildStaffLink(activeToken));
     } catch (err) {
-      console.error('Fetch staff token error:', err);
-      if (isMountedRef.current) {
-        const fallbackToken = createRandomToken();
-        setStaffToken(fallbackToken);
-        setQrUrl(buildStaffLink(fallbackToken));
-      }
-    } finally {
-      if (isMountedRef.current) {
-        setLoadingToken(false);
-      }
+      console.warn('Fetch store code warning:', err);
     }
   };
 
-  // 1. ฟังก์ชันคัดลอกลิงก์ไปยัง Clipboard
-  const handleCopyLink = async () => {
-    if (!qrUrl) return;
+  const fetchStaffAccounts = async () => {
+    if (!restaurantId) return;
+    try {
+      setLoadingStaff(true);
+      const { data, error } = await supabase
+        .from('staff_accounts')
+        .select('id, username, display_name, role, phone, line_user_id, is_active, created_at')
+        .eq('restaurant_id', restaurantId)
+        .order('created_at', { ascending: false });
+      if (error) throw error;
+      if (isMountedRef.current) {
+        setStaffAccounts(data || []);
+      }
+    } catch (err) {
+      console.warn('Fetch staff accounts warning:', err);
+    } finally {
+      if (isMountedRef.current) setLoadingStaff(false);
+    }
+  };
 
+  const handleCopyStoreCode = async () => {
+    if (!storeCode) return;
     try {
       if (Platform.OS === 'web' && navigator?.clipboard) {
-        await navigator.clipboard.writeText(qrUrl);
+        await navigator.clipboard.writeText(storeCode);
       } else {
-        await Clipboard.setStringAsync(qrUrl);
+        await Clipboard.setStringAsync(storeCode);
       }
-
-      const msg = 'คัดลอกลิงก์ QR Code เรียบร้อยแล้ว!';
-      if (Platform.OS === 'web') alert(msg);
-      else Alert.alert('สำเร็จ', msg);
-    } catch (error) {
-      console.error('Copy Error:', error);
-      Alert.alert('เกิดข้อผิดพลาด', 'ไม่สามารถคัดลอกลิงก์ได้');
+      showAppAlert('คัดลอกสำเร็จ', `คัดลอกรหัสร้าน "${storeCode}" เรียบร้อยแล้ว`, {
+        type: 'success',
+      });
+    } catch (err) {
+      showAppAlert('เกิดข้อผิดพลาด', 'ไม่สามารถคัดลอกรหัสร้านได้', { type: 'error' });
     }
   };
 
-  // Helper โหลดรูปภาพบน Web Canvas
-  const loadWebImage = (src) =>
-    new Promise((resolve) => {
-      if (!src || typeof window === 'undefined') return resolve(null);
-      const img = new window.Image();
-      img.crossOrigin = 'Anonymous';
-      img.onload = () => resolve(img);
-      img.onerror = () => resolve(null);
-      img.src = src;
-    });
-
-  // 2. ฟังก์ชันสร้างรูปภาพที่มีข้อความ + รูปร้าน + QR Code รวมกัน (Canvas)
-  const generateCombinedImageBase64 = async (qrBase64) => {
-    if (Platform.OS !== 'web' && typeof document === 'undefined') {
-      return `data:image/png;base64,${qrBase64}`;
-    }
-
-    const qrImg = await loadWebImage(`data:image/png;base64,${qrBase64}`);
-    const logoImg = storeLogoUrl ? await loadWebImage(storeLogoUrl) : null;
-
-    const canvas = document.createElement('canvas');
-    const ctx = canvas.getContext('2d');
-
-    const padding = 40;
-    const qrSize = 280;
-    const headerHeight = 110;
-
-    canvas.width = qrSize + padding * 2;
-    canvas.height = qrSize + headerHeight + padding * 2;
-
-    // พื้นหลังสีขาว
-    ctx.fillStyle = '#FFFFFF';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-
-    // หัวข้อและชื่อร้าน
-    ctx.fillStyle = '#0F172A';
-    ctx.font = 'bold 21px Prompt, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillText('QR Code เข้าใช้งานพนักงาน', canvas.width / 2, padding + 26);
-
-    ctx.fillStyle = '#475569';
-    ctx.font = '16px Prompt, sans-serif';
-    ctx.fillText(`ร้าน: ${restaurantName}`, canvas.width / 2, padding + 58);
-
-    // กรอบ QR Code
-    const qrX = padding;
-    const qrY = padding + headerHeight - 16;
-    const boxSize = qrSize;
-    const boxRadius = 16;
-
-    ctx.strokeStyle = '#E2E8F0';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.roundRect(qrX, qrY, boxSize, boxSize, boxRadius);
-    ctx.stroke();
-
-    if (qrImg) {
-      ctx.drawImage(qrImg, qrX + 12, qrY + 12, boxSize - 24, boxSize - 24);
-    }
-
-    // วาดโลโก้ร้านตรงกลาง QR (เมื่อร้านมีรูปภาพ)
-    if (logoImg) {
-      const centerLogoSize = 54;
-      const centerBoxSize = centerLogoSize + 10;
-      const centerX = qrX + (boxSize - centerBoxSize) / 2;
-      const centerY = qrY + (boxSize - centerBoxSize) / 2;
-
-      ctx.fillStyle = '#FFFFFF';
-      ctx.beginPath();
-      ctx.roundRect(centerX, centerY, centerBoxSize, centerBoxSize, 14);
-      ctx.fill();
-
-      ctx.save();
-      ctx.beginPath();
-      ctx.roundRect(centerX + 5, centerY + 5, centerLogoSize, centerLogoSize, 10);
-      ctx.clip();
-      ctx.drawImage(logoImg, centerX + 5, centerY + 5, centerLogoSize, centerLogoSize);
-      ctx.restore();
-    }
-
-    return canvas.toDataURL('image/png');
+  const openStaffModal = (staff = null) => {
+    setEditingStaff(staff);
+    setStaffDisplayName(staff?.display_name || '');
+    setStaffPhone(staff?.phone ? formatPhoneDisplay(staff.phone) : '');
+    setStaffUsername(staff?.username || '');
+    setStaffPassword('');
+    setShowPassword(false);
+    setStaffRoleInput(staff?.role || 'cashier');
+    setFocusedField(null);
+    setStaffModalVisible(true);
   };
 
-  // 3. ฟังก์ชันยืนยันเปลี่ยน QR Code และอัปเดตลงฐานข้อมูลทันที
-  const confirmRegenerateQR = async () => {
-    if (isRegeneratingRef.current) return;
+  const handleSaveStaffAccount = async () => {
+    if (savingStaff) return;
+    const cleanName = staffDisplayName.trim();
+    const cleanPhone = staffPhone.replace(/[^0-9]/g, '');
+    const cleanUser = staffUsername.trim().toLowerCase();
+
+    if (!cleanName) {
+      showAppAlert('ข้อมูลไม่ครบถ้วน', 'กรุณากรอกชื่อพนักงาน', { type: 'warning' });
+      return;
+    }
+    if (cleanPhone.length < 9 || cleanPhone.length > 10) {
+      showAppAlert('เบอร์โทรศัพท์ไม่ถูกต้อง', 'กรุณากรอกเบอร์โทรศัพท์พนักงาน 10 หลัก (สำหรับยืนยัน LINE OTP)', {
+        type: 'warning',
+      });
+      return;
+    }
+    if (!editingStaff && cleanUser.length < 3) {
+      showAppAlert('ข้อมูลไม่ครบถ้วน', 'กรุณากรอก Username อย่างน้อย 3 ตัวอักษร', {
+        type: 'warning',
+      });
+      return;
+    }
+    if (
+      !editingStaff &&
+      staffAccounts.some((st) => String(st.username || '').trim().toLowerCase() === cleanUser)
+    ) {
+      showAppAlert(
+        'Username ซ้ำ',
+        `Username "@${cleanUser}" มีผู้ใช้งานแล้วในร้านนี้ กรุณาใช้ Username อื่น`,
+        { type: 'warning' }
+      );
+      return;
+    }
+    if (!editingStaff && (staffPassword.length < 4 || staffPassword.length > 20)) {
+      showAppAlert('ความยาวรหัสผ่านไม่ถูกต้อง', 'กรุณากรอกรหัสผ่านเริ่มต้นความยาว 4–20 ตัวอักษร', {
+        type: 'warning',
+      });
+      return;
+    }
 
     try {
-      isRegeneratingRef.current = true;
-      setRegenerating(true);
-      const newToken = createRandomToken();
-
-      const { error } = await supabase
-        .from('restaurants')
-        .update({ staff_token: newToken })
-        .eq('id', restaurantId);
-
-      if (error) throw error;
-
-      if (isMountedRef.current) {
-        setStaffToken(newToken);
-        setQrUrl(buildStaffLink(newToken));
-        setConfirmModalVisible(false);
+      setSavingStaff(true);
+      if (editingStaff) {
+        const { error } = await supabase.rpc('owner_update_staff_account', {
+          p_staff_id: editingStaff.id,
+          p_display_name: cleanName,
+          p_role: staffRoleInput,
+          p_is_active: editingStaff.is_active,
+          p_new_password: null,
+          p_phone: cleanPhone,
+        });
+        if (error) throw error;
+      } else {
+        const { error } = await supabase.rpc('owner_create_staff_account', {
+          p_restaurant_id: restaurantId,
+          p_username: cleanUser,
+          p_password: staffPassword,
+          p_display_name: cleanName,
+          p_role: staffRoleInput,
+          p_phone: cleanPhone,
+        });
+        if (error) throw error;
       }
 
-      const msg =
-        'สร้างลิงก์และ QR Code พนักงานชุดใหม่เรียบร้อยแล้ว!\n(QR Code ชุดเดิมถูกยกเลิก และพนักงานที่เปิดจอค้างไว้จะต้องสแกนใหม่)';
-      if (Platform.OS === 'web') alert(msg);
-      else Alert.alert('สำเร็จ', msg);
+      if (isMountedRef.current) {
+        setStaffModalVisible(false);
+        fetchStaffAccounts();
+      }
+      showAppAlert(
+        'สำเร็จ',
+        editingStaff ? 'อัปเดตข้อมูลพนักงานเรียบร้อยแล้ว' : 'สร้างบัญชีพนักงานเรียบร้อยแล้ว',
+        { type: 'success' }
+      );
     } catch (err) {
-      console.error('Regenerate staff QR error:', err);
-      const errMsg = err.message || 'ไม่สามารถเปลี่ยน QR Code ได้';
-      if (Platform.OS === 'web') alert(errMsg);
-      else Alert.alert('เกิดข้อผิดพลาด', errMsg);
-    } finally {
-      isRegeneratingRef.current = false;
-      if (isMountedRef.current) {
-        setRegenerating(false);
+      const rawMsg = String(err?.message || '');
+      const isDuplicateUsername =
+        err?.code === '23505' ||
+        rawMsg.includes('idx_staff_accounts_unique_username') ||
+        rawMsg.toLowerCase().includes('duplicate key');
+      if (isDuplicateUsername) {
+        showAppAlert(
+          'Username ซ้ำ',
+          `Username "@${cleanUser}" ถูกใช้งานแล้ว กรุณาเปลี่ยนเป็น Username อื่น`,
+          { type: 'warning' }
+        );
+      } else {
+        showAppAlert('เกิดข้อผิดพลาด', rawMsg || 'ไม่สามารถบันทึกบัญชีพนักงานได้', {
+          type: 'error',
+        });
       }
+    } finally {
+      if (isMountedRef.current) setSavingStaff(false);
     }
   };
 
-  // 4. ฟังก์ชันดาวน์โหลด/บันทึกรูป
-  const handleDownloadQR = () => {
-    if (!qrRef) return;
+  const handleToggleStaffActive = async (staff) => {
+    try {
+      const { error } = await supabase.rpc('owner_update_staff_account', {
+        p_staff_id: staff.id,
+        p_display_name: staff.display_name,
+        p_role: staff.role,
+        p_is_active: !staff.is_active,
+        p_new_password: null,
+      });
+      if (error) throw error;
+      fetchStaffAccounts();
+    } catch (err) {
+      showAppAlert('เกิดข้อผิดพลาด', err.message || 'ไม่สามารถเปลี่ยนสถานะพนักงานได้', {
+        type: 'error',
+      });
+    }
+  };
 
-    qrRef.toDataURL(async (dataURL) => {
-      const finalImageBase64 = await generateCombinedImageBase64(dataURL);
-
-      if (Platform.OS === 'web') {
-        const link = document.createElement('a');
-        link.href = finalImageBase64;
-        link.download = `QR_Staff_${restaurantName}.png`;
-        document.body.appendChild(link);
-        link.click();
-        document.body.removeChild(link);
-      } else {
+  const handleUnlinkStaffLine = (staff) => {
+    showAppConfirm(
+      'ปลดการผูก LINE พนักงาน',
+      `ต้องการปลดการผูก LINE ของ "${staff.display_name}" (@${staff.username}) ใช่หรือไม่?\n\nหลังจากปลดแล้ว พนักงานสามารถส่งเบอร์โทรศัพท์เข้าแชท LINE OA เพื่อผูกบัญชี LINE ใหม่ได้ทันที`,
+      async () => {
         try {
-          await Share.share({
-            title: `QR พนักงาน - ${restaurantName}`,
-            message: `ลิงก์เข้าสู่ระบบพนักงานร้าน ${restaurantName}\n\nคลิกลิงก์เพื่อเข้างาน:\n${qrUrl}\n\nรหัส Token พนักงาน: ${staffToken || ''}`,
+          const { error } = await supabase
+            .from('staff_accounts')
+            .update({ line_user_id: null, line_linked_at: null })
+            .eq('id', staff.id);
+          if (error) throw error;
+          fetchStaffAccounts();
+          showAppAlert(
+            'ปลดผูก LINE สำเร็จ',
+            `ปลดการผูก LINE ของ "${staff.display_name}" เรียบร้อยแล้ว`,
+            { type: 'success' }
+          );
+        } catch (err) {
+          showAppAlert('เกิดข้อผิดพลาด', err.message || 'ไม่สามารถปลดผูก LINE ได้', {
+            type: 'error',
           });
-        } catch (error) {
-          console.error('Share QR Error:', error);
-          Alert.alert('เกิดข้อผิดพลาด', 'ไม่สามารถแชร์ข้อมูลได้');
         }
-      }
-    });
+      },
+      { tone: 'warning', confirmLabel: 'ยืนยันปลดผูก LINE', requireDeleteWord: false }
+    );
   };
 
-  // 5. ฟังก์ชันสั่งพิมพ์รูป
-  const handlePrintQR = () => {
-    if (!qrRef) return;
-
-    qrRef.toDataURL(async (dataURL) => {
-      const finalImageBase64 = await generateCombinedImageBase64(dataURL);
-
-      if (Platform.OS === 'web') {
-        const printWindow = window.open('', '_blank');
-        printWindow.document.write(`
-          <html>
-            <head>
-              <title>พิมพ์ QR Code - ${restaurantName}</title>
-              <style>
-                body {
-                  display: flex;
-                  justify-content: center;
-                  align-items: center;
-                  height: 100vh;
-                  margin: 0;
-                  background-color: #ffffff;
-                }
-                img {
-                  max-width: 90%;
-                  height: auto;
-                }
-              </style>
-            </head>
-            <body>
-              <img src="${finalImageBase64}" />
-              <script>
-                window.onload = function() {
-                  window.print();
-                  window.close();
-                }
-              </script>
-            </body>
-          </html>
-        `);
-        printWindow.document.close();
-      } else {
-        handleDownloadQR();
-      }
-    });
+  const handleDeleteStaffAccount = (staff) => {
+    showAppConfirm(
+      'ยืนยันการลบบัญชีพนักงาน',
+      `ต้องการลบบัญชี "${staff.display_name}" (@${staff.username}) ใช่หรือไม่?`,
+      async () => {
+        try {
+          const { error } = await supabase
+            .from('staff_accounts')
+            .delete()
+            .eq('id', staff.id);
+          if (error) throw error;
+          fetchStaffAccounts();
+          showAppAlert('สำเร็จ', `ลบบัญชี "${staff.display_name}" เรียบร้อยแล้ว`, {
+            type: 'success',
+          });
+        } catch (err) {
+          showAppAlert('เกิดข้อผิดพลาด', err.message || 'ไม่สามารถลบบัญชีพนักงานได้', {
+            type: 'error',
+          });
+        }
+      },
+      { tone: 'danger', confirmLabel: 'ลบบัญชี' }
+    );
   };
+
+  const cashierCount = useMemo(
+    () => staffAccounts.filter((s) => s.role !== 'kitchen').length,
+    [staffAccounts]
+  );
+  const kitchenCount = useMemo(
+    () => staffAccounts.filter((s) => s.role === 'kitchen').length,
+    [staffAccounts]
+  );
+
+  const filteredStaff = useMemo(() => {
+    if (roleFilter === 'all') return staffAccounts;
+    if (roleFilter === 'kitchen') return staffAccounts.filter((s) => s.role === 'kitchen');
+    return staffAccounts.filter((s) => s.role !== 'kitchen');
+  }, [staffAccounts, roleFilter]);
 
   return (
     <SafeAreaView style={styles.safeArea}>
       <StatusBar barStyle="dark-content" backgroundColor={colors.surface} />
 
-      {/* Header */}
-      <View style={styles.header}>
-        <TouchableOpacity style={styles.backBtn} onPress={onBack} activeOpacity={0.7}>
-          <Icon name="chevron-back" size={18} color={colors.primary} />
-          <Text style={styles.backBtnText}>กลับหน้าแดชบอร์ด</Text>
+      {/* Top Header */}
+      <View style={[styles.header, isDesktop && styles.headerDesktop]}>
+        <TouchableOpacity style={styles.backBtn} onPress={onBack} activeOpacity={0.75}>
+          <Icon name="chevron-back" size={18} color={colors.primaryDark} />
+          <Text style={styles.backBtnText}>
+            {isDesktop ? 'กลับแดชบอร์ด' : 'แดชบอร์ด'}
+          </Text>
         </TouchableOpacity>
-        <Text style={styles.headerTitle}>QR พนักงาน</Text>
-        <View style={{ width: 80 }} />
+
+        <Text style={styles.headerTitle} numberOfLines={1}>
+          พนักงาน & รหัสเข้างาน
+        </Text>
+
+        {isDesktop ? (
+          <TouchableOpacity
+            style={styles.topAddBtn}
+            onPress={() => openStaffModal(null)}
+            activeOpacity={0.85}
+          >
+            <Icon name="person-add-outline" size={16} color="#FFFFFF" />
+            <Text style={styles.topAddBtnText}>เพิ่มพนักงานใหม่</Text>
+          </TouchableOpacity>
+        ) : (
+          <View style={{ width: 76 }} />
+        )}
       </View>
 
-      <ScrollView contentContainerStyle={styles.container}>
-        <View style={styles.card}>
-          <View style={styles.storeBadgeWrap}>
-            <Icon name="qr-code-outline" size={14} color={colors.primary} />
-            <Text style={styles.storeBadge}>พนักงาน / Staff Access</Text>
-          </View>
-
-          <Text style={styles.mainTitle}>QR Code เข้าใช้งานพนักงาน</Text>
-          <Text style={styles.subTitle}>ร้าน: {restaurantName}</Text>
-
-          {/* แถบเลือกประเภทสิทธิ์ QR พนักงาน (แคชเชียร์ vs พนักงานครัว) */}
-          <View
-            style={{
-              flexDirection: 'row',
-              backgroundColor: colors.surfaceSubtle,
-              borderRadius: radius.md,
-              padding: 4,
-              marginBottom: 16,
-              width: '100%',
-              borderWidth: 1,
-              borderColor: colors.border,
-            }}
-          >
-            <TouchableOpacity
-              style={{
-                flex: 1,
-                flexDirection: 'row',
-                alignItems: 'center',
-                justifyContent: 'center',
-                paddingVertical: 10,
-                borderRadius: radius.sm,
-                backgroundColor: selectedQrRole === 'cashier' ? colors.primary : 'transparent',
-              }}
-              onPress={() => {
-                setSelectedQrRole('cashier');
-                if (staffToken) setQrUrl(buildStaffLink(staffToken, 'cashier'));
-              }}
-              activeOpacity={0.8}
-            >
-              <Icon
-                name="cash-outline"
-                size={16}
-                color={selectedQrRole === 'cashier' ? '#FFFFFF' : colors.textSecondary}
-              />
-              <Text
-                style={{
-                  marginLeft: 6,
-                  fontSize: 13,
-                  fontWeight: '700',
-                  color: selectedQrRole === 'cashier' ? '#FFFFFF' : colors.textSecondary,
-                }}
-              >
-                QR แคชเชียร์
-              </Text>
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              style={{
-                flex: 1,
-                flexDirection: 'row',
-                alignItems: 'center',
-                justifyContent: 'center',
-                paddingVertical: 10,
-                borderRadius: radius.sm,
-                backgroundColor: selectedQrRole === 'kitchen' ? colors.warning : 'transparent',
-              }}
-              onPress={() => {
-                setSelectedQrRole('kitchen');
-                if (staffToken) setQrUrl(buildStaffLink(staffToken, 'kitchen'));
-              }}
-              activeOpacity={0.8}
-            >
-              <Icon
-                name="flame-outline"
-                size={16}
-                color={selectedQrRole === 'kitchen' ? '#FFFFFF' : colors.textSecondary}
-              />
-              <Text
-                style={{
-                  marginLeft: 6,
-                  fontSize: 13,
-                  fontWeight: '700',
-                  color: selectedQrRole === 'kitchen' ? '#FFFFFF' : colors.textSecondary,
-                }}
-              >
-                QR พนักงานครัว
-              </Text>
-            </TouchableOpacity>
-          </View>
-
-          {/* กรอบแสดง QR Code */}
-          <View style={styles.qrContainer}>
-            {loadingToken ? (
-              <View style={styles.qrLoadingBox}>
-                <ActivityIndicator size="large" color={colors.primary} />
-              </View>
-            ) : (
-              <View style={styles.qrInnerWrap}>
-                <QRCode
-                  value={qrUrl || 'https://buddypos.com'}
-                  size={220}
-                  ecl="H"
-                  color={colors.primaryDeep}
-                  backgroundColor={colors.surface}
-                  getRef={(c) => setQrRef(c)}
-                />
-                {storeLogoUrl && (
-                  <View style={styles.qrCenterLogoBadge}>
-                    <Image source={{ uri: storeLogoUrl }} style={styles.qrCenterLogoImg} />
+      <ScrollView
+        contentContainerStyle={[styles.scrollContainer, isDesktop && styles.scrollContainerDesktop]}
+        showsVerticalScrollIndicator={false}
+      >
+        <View style={[styles.contentWrap, isDesktop && styles.contentWrapDesktop]}>
+          {/* Top Hero Row: Store Code Card + (Desktop) Stats Summary Card */}
+          <View style={[styles.heroRow, isDesktop && styles.heroRowDesktop]}>
+            <View style={[styles.storeCodeCard, isDesktop && { flex: 1 }]}>
+              <View style={styles.storeCodeTopRow}>
+                <View style={{ flex: 1 }}>
+                  <View style={styles.storeCodeLabelRow}>
+                    <Icon name="key-outline" size={14} color="#34D399" />
+                    <Text style={styles.storeCodeLabel}>
+                      รหัสร้านสำหรับให้พนักงานเข้าสู่ระบบ
+                    </Text>
                   </View>
-                )}
+                  <Text style={[styles.storeCodeVal, isDesktop && { fontSize: 30 }]}>
+                    {storeCode || 'กำลังโหลด...'}
+                  </Text>
+                </View>
+
+                <TouchableOpacity
+                  style={styles.copyCodeBtn}
+                  onPress={handleCopyStoreCode}
+                  activeOpacity={0.85}
+                >
+                  <Icon name="copy-outline" size={16} color="#FFFFFF" />
+                  <Text style={styles.copyCodeBtnText}>
+                    {isDesktop ? 'คัดลอกรหัส' : 'คัดลอก'}
+                  </Text>
+                </TouchableOpacity>
+              </View>
+              <View style={styles.storeCodeGuideBox}>
+                <Text style={styles.storeCodeGuideTitle}>วิธีใช้รหัสร้านนี้ (3 ขั้นตอนง่ายๆ):</Text>
+                <Text style={styles.storeCodeGuideStep}>1. ส่งรหัสร้านนี้ให้พนักงาน (เช่น ส่งทางแชท LINE)</Text>
+                <Text style={styles.storeCodeGuideStep}>2. พนักงานกดเข้าเมนู "พนักงาน" ที่หน้าแรกของแอป</Text>
+                <Text style={styles.storeCodeGuideStep}>3. กรอก รหัสร้าน + ชื่อผู้ใช้ (Username) + รหัสผ่าน เพื่อเข้าทำงาน</Text>
+              </View>
+            </View>
+
+            {isDesktop && (
+              <View style={styles.statsCard}>
+                <View style={styles.statCol}>
+                  <Text style={[styles.statVal, { color: colors.text }]}>
+                    {staffAccounts.length}
+                  </Text>
+                  <Text style={styles.statLbl}>ทั้งหมด</Text>
+                </View>
+                <View style={styles.statDivider} />
+                <View style={styles.statCol}>
+                  <Text style={[styles.statVal, { color: colors.info }]}>
+                    {cashierCount}
+                  </Text>
+                  <Text style={styles.statLbl}>แคชเชียร์</Text>
+                </View>
+                <View style={styles.statDivider} />
+                <View style={styles.statCol}>
+                  <Text style={[styles.statVal, { color: colors.warning }]}>
+                    {kitchenCount}
+                  </Text>
+                  <Text style={styles.statLbl}>พนักงานครัว</Text>
+                </View>
               </View>
             )}
           </View>
 
-          {/* ปุ่มสร้าง ลิงก์ & QR ใหม่ */}
-          <TouchableOpacity
-            style={styles.generateBtn}
-            onPress={() => setConfirmModalVisible(true)}
-            disabled={loadingToken || regenerating}
-            activeOpacity={0.8}
-          >
-            <Icon name="refresh-outline" size={16} color={colors.primary} />
-            <Text style={styles.generateBtnText}>สร้างลิงก์ & QR Code ใหม่</Text>
-          </TouchableOpacity>
-
-          {/* ช่องแสดง ลิงก์ / URL + ปุ่มคัดลอก */}
-          <View style={styles.inputBox}>
-            <View style={styles.inputHeaderRow}>
-              <View style={styles.inputLabelRow}>
-                <Icon name="link-outline" size={15} color={colors.textSecondary} />
-                <Text style={styles.inputLabel}>ลิงก์ QR Code ปัจจุบัน:</Text>
+          {/* LINE OA QR Card สำหรับให้พนักงานสแกนเพิ่มเพื่อนรับรหัส OTP */}
+          <View style={styles.lineOaCard}>
+            <View style={styles.lineQrBox}>
+              <QRCode value={LINE_OA_URL} size={84} />
+            </View>
+            <View style={styles.lineOaInfo}>
+              <View style={styles.lineOaTitleRow}>
+                <Icon name="chatbubble-ellipses" size={16} color="#06C755" />
+                <Text style={styles.lineOaTitle}>LINE OA รับรหัส OTP พนักงาน</Text>
+                <View style={styles.lineOaIdBadge}>
+                  <Text style={styles.lineOaIdText}>{LINE_OA_ID}</Text>
+                </View>
               </View>
-              <TouchableOpacity onPress={handleCopyLink} style={styles.copyBtnHeader} activeOpacity={0.7}>
-                <Icon name="copy-outline" size={14} color={colors.primary} />
-                <Text style={styles.copyLinkBtnText}>คัดลอกลิงก์</Text>
-              </TouchableOpacity>
+              <Text style={styles.lineOaDesc}>
+                ให้พนักงานสแกน QR นี้เพื่อเพิ่มเพื่อน LINE OA แล้วพิมพ์เบอร์โทรศัพท์ 10 หลักที่ลงทะเบียนไว้ส่งในแชท เพื่อผูกบัญชีรับรหัส OTP
+              </Text>
+              <View style={styles.lineOaBtnRow}>
+                <TouchableOpacity
+                  style={styles.lineOpenBtn}
+                  onPress={() => Linking.openURL(LINE_OA_URL)}
+                  activeOpacity={0.85}
+                >
+                  <Icon name="open-outline" size={14} color="#FFFFFF" />
+                  <Text style={styles.lineOpenBtnText}>เปิด LINE เพิ่มเพื่อน</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.lineCopyBtn}
+                  onPress={async () => {
+                    await Clipboard.setStringAsync(LINE_OA_URL);
+                    showAppAlert('คัดลอกแล้ว', `คัดลอกลิงก์เพิ่มเพื่อน LINE OA (${LINE_OA_ID}) เรียบร้อยแล้ว`, {
+                      type: 'success',
+                    });
+                  }}
+                  activeOpacity={0.8}
+                >
+                  <Icon name="copy-outline" size={14} color={colors.textSecondary} />
+                  <Text style={styles.lineCopyBtnText}>คัดลอกลิงก์</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          </View>
+
+          {/* Section Title + Add Button (Mobile) + Filter Pills */}
+          <View style={[styles.sectionBar, isDesktop && styles.sectionBarDesktop]}>
+            <View style={styles.sectionTitleLine}>
+              <Text style={styles.sectionTitle}>
+                บัญชีพนักงานในร้าน ({staffAccounts.length}
+                {isDesktop ? ' คน' : ''})
+              </Text>
+              {!isDesktop && (
+                <TouchableOpacity
+                  style={styles.mobileAddBtn}
+                  onPress={() => openStaffModal(null)}
+                  activeOpacity={0.85}
+                >
+                  <Icon name="person-add-outline" size={15} color="#FFFFFF" />
+                  <Text style={styles.mobileAddBtnText}>เพิ่มพนักงาน</Text>
+                </TouchableOpacity>
+              )}
             </View>
 
-            <TextInput
-              style={styles.input}
-              value={qrUrl}
-              editable={false}
-              placeholder="กำลังโหลดลิงก์..."
-              placeholderTextColor={colors.textFaint}
-              multiline
-            />
+            <View style={styles.filterPillsRow}>
+              {[
+                { key: 'all', label: `ทั้งหมด (${staffAccounts.length})` },
+                { key: 'cashier', label: `แคชเชียร์ (${cashierCount})` },
+                {
+                  key: 'kitchen',
+                  label: `${isDesktop ? 'พนักงานครัว' : 'ครัว'} (${kitchenCount})`,
+                },
+              ].map((pill) => {
+                const active = roleFilter === pill.key;
+                return (
+                  <TouchableOpacity
+                    key={pill.key}
+                    style={[styles.filterPill, active && styles.filterPillActive]}
+                    onPress={() => setRoleFilter(pill.key)}
+                    activeOpacity={0.8}
+                  >
+                    <Text
+                      style={[styles.filterPillText, active && styles.filterPillTextActive]}
+                    >
+                      {pill.label}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
           </View>
 
-          {/* ปุ่ม Action (บันทึกรูป & พิมพ์) */}
-          <View style={styles.actionRow}>
-            <TouchableOpacity
-              style={[styles.btn, styles.downloadBtn]}
-              onPress={handleDownloadQR}
-              disabled={loadingToken}
-              activeOpacity={0.85}
-            >
-              <Icon name="download-outline" size={18} color={colors.textOnPrimary} />
-              <Text style={styles.btnText}>บันทึกรูป QR</Text>
-            </TouchableOpacity>
+          {/* Staff Cards List / 2-Column Grid */}
+          {loadingStaff ? (
+            <View style={styles.loadingBox}>
+              <ActivityIndicator size="large" color={colors.primary} />
+              <Text style={styles.loadingText}>กำลังโหลดรายชื่อพนักงาน...</Text>
+            </View>
+          ) : filteredStaff.length === 0 ? (
+            <View style={styles.emptyCard}>
+              <View style={styles.emptyIconCircle}>
+                <Icon name="people-outline" size={30} color={colors.textFaint} />
+              </View>
+              <Text style={styles.emptyTitle}>
+                {staffAccounts.length === 0
+                  ? 'ยังไม่มีบัญชีพนักงานในร้าน'
+                  : 'ไม่พบพนักงานในตำแหน่งที่เลือก'}
+              </Text>
+              <Text style={styles.emptyDesc}>
+                กดปุ่ม "เพิ่มพนักงาน" เพื่อสร้าง Username, Password และกำหนดบทบาท (แคชเชียร์ / พนักงานครัว)
+              </Text>
+            </View>
+          ) : (
+            <View style={[styles.cardsGrid, isDesktop && styles.cardsGridDesktop]}>
+              {filteredStaff.map((st) => {
+                const isKitchen = st.role === 'kitchen';
+                const isActive = st.is_active !== false;
+                return (
+                  <View
+                    key={st.id}
+                    style={[
+                      styles.staffCard,
+                      isDesktop && styles.staffCardDesktop,
+                      !isActive && styles.staffCardInactive,
+                    ]}
+                  >
+                    <View style={styles.staffTopRow}>
+                      <View
+                        style={[
+                          styles.staffAvatar,
+                          {
+                            backgroundColor: isKitchen ? '#FEF3C7' : '#DBEAFE',
+                          },
+                        ]}
+                      >
+                        <Icon
+                          name={isKitchen ? 'flame-outline' : 'cash-outline'}
+                          size={21}
+                          color={isKitchen ? '#D97706' : '#2563EB'}
+                        />
+                      </View>
 
-            <TouchableOpacity
-              style={[styles.btn, styles.printBtn]}
-              onPress={handlePrintQR}
-              disabled={loadingToken}
-              activeOpacity={0.85}
-            >
-              <Icon name="print-outline" size={18} color={colors.textOnPrimary} />
-              <Text style={styles.btnText}>พิมพ์เอกสาร</Text>
-            </TouchableOpacity>
-          </View>
-        </View>
+                      <View style={{ flex: 1 }}>
+                        <View style={styles.staffNameLine}>
+                          <Text style={styles.staffName} numberOfLines={1}>
+                            {st.display_name}
+                          </Text>
+                          <View
+                            style={[
+                              styles.roleBadge,
+                              { backgroundColor: isKitchen ? '#FEF3C7' : '#EFF6FF' },
+                            ]}
+                          >
+                            <Text
+                              style={[
+                                styles.roleBadgeText,
+                                { color: isKitchen ? '#B45309' : '#2563EB' },
+                              ]}
+                            >
+                              {isKitchen ? 'พนักงานครัว' : 'แคชเชียร์'}
+                            </Text>
+                          </View>
+                        </View>
 
-        {/* คำแนะนำการใช้งาน */}
-        <View style={styles.instructionCard}>
-          <View style={styles.instructionTitleRow}>
-            <Icon name="information-circle-outline" size={18} color={colors.info} />
-            <Text style={styles.instructionTitle}>วิธีการใช้งาน</Text>
-          </View>
-          <Text style={styles.instructionText}>
-            1. กดปุ่ม "คัดลอกลิงก์" เพื่อส่งลิงก์เข้าใช้งานให้พนักงานโดยตรง
-          </Text>
-          <Text style={styles.instructionText}>
-            2. กดปุ่ม "สร้างลิงก์ & QR Code ใหม่" เมื่อต้องการยกเลิกทางเข้าเดิม (พนักงานทุกคนจะถูกตัดออกจากระบบและต้องสแกนใหม่)
-          </Text>
-          <Text style={styles.instructionText}>
-            3. กดปุ่ม "บันทึกรูป QR" รูปภาพที่ได้จะมีหัวข้อ ชื่อร้านค้า และโลโก้ร้าน (ถ้าร้านมีรูป) รวมอยู่ด้วย
-          </Text>
+                        <View style={styles.staffMetaLine}>
+                          <Text style={styles.staffUsername}>@{st.username}</Text>
+                          {st.phone ? (
+                            <Text style={styles.staffPhoneText}>
+                              • {formatPhoneDisplay(st.phone)}
+                            </Text>
+                          ) : null}
+                        </View>
+
+                        <View style={styles.staffStatusLine}>
+                          <View style={styles.statusInline}>
+                            <View
+                              style={[
+                                styles.statusDot,
+                                { backgroundColor: isActive ? colors.primary : colors.danger },
+                              ]}
+                            />
+                            <Text
+                              style={[
+                                styles.statusText,
+                                { color: isActive ? colors.primaryDark : colors.danger },
+                              ]}
+                            >
+                              {isActive ? 'ใช้งานปกติ' : 'ปิดใช้งานชั่วคราว'}
+                            </Text>
+                          </View>
+
+                          <View
+                            style={[
+                              styles.lineBadge,
+                              st.line_user_id ? styles.lineBadgeLinked : styles.lineBadgeUnlinked,
+                            ]}
+                          >
+                            <Icon
+                              name={st.line_user_id ? 'chatbubble-ellipses' : 'chatbubble-outline'}
+                              size={11}
+                              color={st.line_user_id ? '#15803D' : colors.textMuted}
+                            />
+                            <Text
+                              style={[
+                                styles.lineBadgeText,
+                                st.line_user_id && { color: '#15803D' },
+                              ]}
+                            >
+                              {st.line_user_id ? 'ผูก LINE แล้ว' : 'ยังไม่ผูก LINE'}
+                            </Text>
+                          </View>
+
+                          {st.line_user_id ? (
+                            <TouchableOpacity
+                              onPress={() => handleUnlinkStaffLine(st)}
+                              activeOpacity={0.75}
+                              style={{
+                                flexDirection: 'row',
+                                alignItems: 'center',
+                                gap: 3,
+                                backgroundColor: colors.warningSoft,
+                                borderWidth: 1,
+                                borderColor: colors.warningBorder,
+                                paddingHorizontal: 8,
+                                paddingVertical: 3,
+                                borderRadius: 999,
+                              }}
+                            >
+                              <Icon name="unlink-outline" size={11} color={colors.warning} />
+                              <Text style={{ fontSize: 11, fontWeight: '700', color: colors.warning }}>
+                                ปลดผูก LINE
+                              </Text>
+                            </TouchableOpacity>
+                          ) : null}
+                        </View>
+                      </View>
+                    </View>
+
+                    <View style={styles.cardDivider} />
+
+                    <View style={styles.cardActionRow}>
+                      <TouchableOpacity
+                        style={[
+                          styles.toggleActiveBtn,
+                          !isActive && styles.toggleActiveBtnEnable,
+                        ]}
+                        onPress={() => handleToggleStaffActive(st)}
+                        activeOpacity={0.8}
+                      >
+                        <Text
+                          style={[
+                            styles.toggleActiveBtnText,
+                            !isActive && { color: colors.primaryDark },
+                          ]}
+                        >
+                          {isActive ? 'ปิดใช้งานชั่วคราว' : 'เปิดใช้งานอีกครั้ง'}
+                        </Text>
+                      </TouchableOpacity>
+
+                      <TouchableOpacity
+                        style={styles.editBtn}
+                        onPress={() => openStaffModal(st)}
+                        activeOpacity={0.8}
+                      >
+                        <Icon name="create-outline" size={15} color={colors.info} />
+                        <Text style={styles.editBtnText}>แก้ไข</Text>
+                      </TouchableOpacity>
+
+                      <TouchableOpacity
+                        style={styles.deleteBtn}
+                        onPress={() => handleDeleteStaffAccount(st)}
+                        activeOpacity={0.8}
+                      >
+                        <Icon name="trash-outline" size={15} color={colors.danger} />
+                      </TouchableOpacity>
+                    </View>
+                  </View>
+                );
+              })}
+            </View>
+          )}
         </View>
       </ScrollView>
 
-      {/* โมดอลยืนยันการเปลี่ยน QR Code พนักงานใหม่ */}
+      {/* ================= ADD / EDIT STAFF MODAL ================= */}
       <Modal
-        visible={confirmModalVisible}
+        visible={staffModalVisible}
         transparent
         animationType="fade"
-        onRequestClose={() => setConfirmModalVisible(false)}
+        onRequestClose={() => !savingStaff && setStaffModalVisible(false)}
       >
         <View style={styles.modalOverlay}>
           <View style={styles.modalCard}>
-            <View style={styles.modalIconCircle}>
-              <Icon name="refresh-outline" size={28} color={colors.warning} />
-            </View>
-            <Text style={styles.modalTitle}>ยืนยันการเปลี่ยน QR Code ใหม่</Text>
-            <Text style={styles.modalDesc}>
-              เมื่อสร้าง QR Code ชุดใหม่ ลิงก์และ QR Code ชุดเดิมจะไม่สามารถใช้งานได้อีก และพนักงานที่เข้าสู่ระบบไว้แล้วจะถูกให้ออกจากระบบเพื่อสแกนใหม่ทั้งหมด
-            </Text>
+            {/* Modal Header */}
+            <View style={styles.modalHeader}>
+              <View style={styles.modalHeaderLeft}>
+                <View style={styles.modalIconBox}>
+                  <Icon
+                    name={editingStaff ? 'create-outline' : 'person-add-outline'}
+                    size={20}
+                    color={colors.primaryDark}
+                  />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.modalTitle}>
+                    {editingStaff ? 'แก้ไขข้อมูลพนักงาน' : 'เพิ่มบัญชีพนักงานใหม่'}
+                  </Text>
+                  <View style={styles.modalStoreRow}>
+                    <Icon name="storefront-outline" size={12} color={colors.textMuted} />
+                    <Text style={styles.modalStoreText} numberOfLines={1}>
+                      ร้าน: {restaurantName}
+                    </Text>
+                  </View>
+                </View>
+              </View>
 
-            <View style={styles.modalBtnRow}>
+              <TouchableOpacity
+                style={styles.modalCloseBtn}
+                onPress={() => !savingStaff && setStaffModalVisible(false)}
+              >
+                <Icon name="close" size={18} color={colors.textSecondary} />
+              </TouchableOpacity>
+            </View>
+
+            <View style={styles.modalDivider} />
+
+            <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
+              {/* ชื่อพนักงาน */}
+              <View style={styles.fieldGroup}>
+                <Text style={styles.fieldLabel}>
+                  ชื่อพนักงาน <Text style={styles.reqStar}>*</Text>
+                </Text>
+                <View
+                  style={[
+                    styles.inputBox,
+                    focusedField === 'name' && styles.inputBoxFocused,
+                  ]}
+                >
+                  <Icon
+                    name="person-outline"
+                    size={18}
+                    color={focusedField === 'name' ? colors.primary : colors.textFaint}
+                  />
+                  <TextInput
+                    style={styles.textInput}
+                    value={staffDisplayName}
+                    onChangeText={setStaffDisplayName}
+                    onFocus={() => setFocusedField('name')}
+                    onBlur={() => setFocusedField(null)}
+                    placeholder="เช่น สมหญิง, เชฟต้น"
+                    placeholderTextColor={colors.textFaint}
+                    maxLength={50}
+                  />
+                </View>
+              </View>
+
+              {/* เบอร์โทรศัพท์พนักงาน (ใช้ยืนยัน LINE OTP) */}
+              <View style={styles.fieldGroup}>
+                <Text style={styles.fieldLabel}>
+                  เบอร์โทรศัพท์พนักงาน (สำหรับผูก LINE OTP) <Text style={styles.reqStar}>*</Text>
+                </Text>
+                <View
+                  style={[
+                    styles.inputBox,
+                    focusedField === 'phone' && styles.inputBoxFocused,
+                  ]}
+                >
+                  <Icon
+                    name="call-outline"
+                    size={18}
+                    color={focusedField === 'phone' ? colors.primary : colors.textFaint}
+                  />
+                  <TextInput
+                    style={styles.textInput}
+                    value={staffPhone}
+                    onChangeText={(txt) => setStaffPhone(formatPhoneDisplay(txt))}
+                    onFocus={() => setFocusedField('phone')}
+                    onBlur={() => setFocusedField(null)}
+                    keyboardType="phone-pad"
+                    placeholder="08X-XXX-XXXX"
+                    placeholderTextColor={colors.textFaint}
+                    maxLength={12}
+                  />
+                </View>
+              </View>
+
+              {/* Username (ล็อกไม่ให้แก้ตอนแก้ไขเพื่อความปลอดภัย) */}
+              <View style={styles.fieldGroup}>
+                <View style={styles.fieldLabelRow}>
+                  <Text style={styles.fieldLabel}>
+                    Username เข้าสู่ระบบ (ภาษาอังกฤษ/ตัวเลข){' '}
+                    {!editingStaff && <Text style={styles.reqStar}>*</Text>}
+                  </Text>
+                  {editingStaff && (
+                    <Text style={styles.lockedHint}>ล็อกไว้ไม่ให้เปลี่ยน</Text>
+                  )}
+                </View>
+                <View
+                  style={[
+                    styles.inputBox,
+                    focusedField === 'username' && styles.inputBoxFocused,
+                    editingStaff && styles.inputBoxDisabled,
+                  ]}
+                >
+                  <Icon
+                    name={editingStaff ? 'lock-closed-outline' : 'at-outline'}
+                    size={18}
+                    color={
+                      editingStaff
+                        ? colors.textFaint
+                        : focusedField === 'username'
+                          ? colors.primary
+                          : colors.textFaint
+                    }
+                  />
+                  <TextInput
+                    style={[styles.textInput, editingStaff && { color: colors.textMuted }]}
+                    value={staffUsername}
+                    onChangeText={(txt) =>
+                      setStaffUsername(txt.replace(/[^a-zA-Z0-9._-]/g, ''))
+                    }
+                    onFocus={() => setFocusedField('username')}
+                    onBlur={() => setFocusedField(null)}
+                    editable={!editingStaff}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    placeholder="เช่น somying01"
+                    placeholderTextColor={colors.textFaint}
+                    maxLength={40}
+                  />
+                </View>
+              </View>
+
+              {/* รหัสผ่าน: เจ้าของร้านตั้งได้เฉพาะครั้งแรกตอนสร้างบัญชีเท่านั้น */}
+              {!editingStaff ? (
+                <View style={styles.fieldGroup}>
+                  <Text style={styles.fieldLabel}>
+                    รหัสผ่านเริ่มต้น (ตั้งครั้งแรกเท่านั้น) <Text style={styles.reqStar}>*</Text>
+                  </Text>
+                  <View
+                    style={[
+                      styles.inputBox,
+                      focusedField === 'password' && styles.inputBoxFocused,
+                    ]}
+                  >
+                    <Icon
+                      name="lock-closed-outline"
+                      size={18}
+                      color={focusedField === 'password' ? colors.primary : colors.textFaint}
+                    />
+                    <TextInput
+                      style={styles.textInput}
+                      value={staffPassword}
+                      onChangeText={setStaffPassword}
+                      onFocus={() => setFocusedField('password')}
+                      onBlur={() => setFocusedField(null)}
+                      secureTextEntry={!showPassword}
+                      autoCapitalize="none"
+                      autoCorrect={false}
+                      placeholder="ความยาว 4–20 ตัวอักษร"
+                      placeholderTextColor={colors.textFaint}
+                      maxLength={20}
+                    />
+                    <TouchableOpacity
+                      onPress={() => setShowPassword((prev) => !prev)}
+                      style={styles.eyeBtn}
+                      activeOpacity={0.7}
+                    >
+                      <Icon
+                        name={showPassword ? 'eye-off-outline' : 'eye-outline'}
+                        size={19}
+                        color={colors.textMuted}
+                      />
+                    </TouchableOpacity>
+                  </View>
+                </View>
+              ) : (
+                <View style={styles.passwordPolicyNote}>
+                  <Icon name="shield-checkmark-outline" size={16} color={colors.primaryDark} />
+                  <Text style={styles.passwordPolicyText}>
+                    รหัสผ่านเป็นสิทธิ์ส่วนตัวของพนักงาน — พนักงานสามารถเปลี่ยนรหัสผ่านเองได้ผ่าน LINE OTP จากหน้าเข้าสู่ระบบ
+                  </Text>
+                </View>
+              )}
+
+              {/* เลือกบทบาทหน้าที่เป็นการ์ด */}
+              <View style={styles.fieldGroup}>
+                <Text style={styles.fieldLabel}>
+                  กำหนดบทบาทหน้าที่ <Text style={styles.reqStar}>*</Text>
+                </Text>
+                <View style={styles.roleCardsRow}>
+                  <TouchableOpacity
+                    style={[
+                      styles.roleCard,
+                      staffRoleInput === 'cashier' && styles.roleCardCashierActive,
+                    ]}
+                    onPress={() => setStaffRoleInput('cashier')}
+                    activeOpacity={0.85}
+                  >
+                    <View style={styles.roleCardTop}>
+                      <View
+                        style={[
+                          styles.roleCardIcon,
+                          staffRoleInput === 'cashier' && { backgroundColor: '#FFFFFF' },
+                        ]}
+                      >
+                        <Icon
+                          name="cash-outline"
+                          size={18}
+                          color={
+                            staffRoleInput === 'cashier' ? colors.primary : colors.textMuted
+                          }
+                        />
+                      </View>
+                      {staffRoleInput === 'cashier' && (
+                        <Icon name="checkmark-circle" size={20} color={colors.primary} />
+                      )}
+                    </View>
+                    <Text
+                      style={[
+                        styles.roleCardTitle,
+                        staffRoleInput === 'cashier' && { color: colors.text },
+                      ]}
+                    >
+                      แคชเชียร์
+                    </Text>
+                    <Text style={styles.roleCardDesc}>รับออเดอร์ • เช็กบิล</Text>
+                  </TouchableOpacity>
+
+                  <TouchableOpacity
+                    style={[
+                      styles.roleCard,
+                      staffRoleInput === 'kitchen' && styles.roleCardKitchenActive,
+                    ]}
+                    onPress={() => setStaffRoleInput('kitchen')}
+                    activeOpacity={0.85}
+                  >
+                    <View style={styles.roleCardTop}>
+                      <View
+                        style={[
+                          styles.roleCardIcon,
+                          staffRoleInput === 'kitchen' && { backgroundColor: '#FFFFFF' },
+                        ]}
+                      >
+                        <Icon
+                          name="flame-outline"
+                          size={18}
+                          color={
+                            staffRoleInput === 'kitchen' ? colors.warning : colors.textMuted
+                          }
+                        />
+                      </View>
+                      {staffRoleInput === 'kitchen' && (
+                        <Icon name="checkmark-circle" size={20} color={colors.warning} />
+                      )}
+                    </View>
+                    <Text
+                      style={[
+                        styles.roleCardTitle,
+                        staffRoleInput === 'kitchen' && { color: colors.text },
+                      ]}
+                    >
+                      พนักงานครัว
+                    </Text>
+                    <Text style={styles.roleCardDesc}>ดูคิวอาหาร • ปรุงเสร็จ</Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+            </ScrollView>
+
+            <View style={styles.modalDivider} />
+
+            {/* Modal Footer */}
+            <View style={styles.modalFooter}>
               <TouchableOpacity
                 style={styles.modalCancelBtn}
-                onPress={() => setConfirmModalVisible(false)}
-                disabled={regenerating}
+                onPress={() => setStaffModalVisible(false)}
+                disabled={savingStaff}
                 activeOpacity={0.8}
               >
                 <Text style={styles.modalCancelText}>ยกเลิก</Text>
               </TouchableOpacity>
 
               <TouchableOpacity
-                style={styles.modalConfirmBtn}
-                onPress={confirmRegenerateQR}
-                disabled={regenerating}
+                style={[styles.modalSaveBtn, savingStaff && { opacity: 0.7 }]}
+                onPress={handleSaveStaffAccount}
+                disabled={savingStaff}
                 activeOpacity={0.85}
               >
-                {regenerating ? (
-                  <ActivityIndicator color="#FFFFFF" size="small" />
+                {savingStaff ? (
+                  <ActivityIndicator size="small" color="#FFFFFF" />
                 ) : (
-                  <Text style={styles.modalConfirmText}>ยืนยันเปลี่ยน QR</Text>
+                  <Text style={styles.modalSaveText}>
+                    {editingStaff ? 'บันทึกการแก้ไข' : 'สร้างบัญชี'}
+                  </Text>
                 )}
               </TouchableOpacity>
             </View>
@@ -597,11 +1025,15 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: spacing.lg,
+    paddingHorizontal: spacing.md,
     paddingVertical: spacing.md,
     backgroundColor: colors.surface,
     borderBottomWidth: 1,
-    borderBottomColor: colors.border,
+    borderBottomColor: colors.borderLight,
+    gap: 8,
+  },
+  headerDesktop: {
+    paddingHorizontal: 28,
   },
   backBtn: {
     flexDirection: 'row',
@@ -610,339 +1042,748 @@ const styles = StyleSheet.create({
     paddingLeft: 6,
     paddingRight: 10,
     backgroundColor: colors.primarySoft,
-    borderRadius: radius.sm,
+    borderRadius: 10,
   },
   backBtnText: {
-    color: colors.primary,
-    fontWeight: '600',
-    fontSize: fontSize.md,
+    fontSize: 13,
+    fontWeight: '700',
+    color: colors.primaryDark,
     marginLeft: 2,
   },
   headerTitle: {
-    fontSize: fontSize.lg,
-    fontWeight: '700',
+    flex: 1,
+    textAlign: 'center',
+    fontSize: 15.5,
+    fontWeight: '800',
     color: colors.text,
   },
-  container: {
-    padding: spacing.xl,
+  topAddBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: colors.primary,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 10,
+  },
+  topAddBtnText: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#FFFFFF',
+  },
+
+  scrollContainer: {
+    padding: 16,
+    paddingBottom: 40,
     alignItems: 'center',
   },
-  card: {
+  scrollContainerDesktop: {
+    paddingHorizontal: 32,
+    paddingTop: 28,
+  },
+  contentWrap: {
     width: '100%',
-    maxWidth: 480,
-    backgroundColor: colors.surface,
-    borderRadius: radius.lg,
-    padding: spacing.xl,
-    alignItems: 'center',
-    borderWidth: 1,
-    borderColor: colors.border,
-    marginBottom: spacing.xl,
+  },
+  contentWrapDesktop: {
+    maxWidth: 960,
+  },
+
+  /* Hero Row */
+  heroRow: {
+    gap: 14,
+    marginBottom: 18,
+  },
+  heroRowDesktop: {
+    flexDirection: 'row',
+    alignItems: 'stretch',
+    gap: 16,
+    marginBottom: 24,
+  },
+  storeCodeCard: {
+    width: '100%',
+    backgroundColor: '#0F172A',
+    borderRadius: 18,
+    padding: 18,
+    gap: 10,
     ...shadow.card,
   },
-  logoModeBar: {
-    width: '100%',
-    backgroundColor: colors.surfaceSubtle,
-    borderRadius: radius.md,
-    padding: 8,
-    marginBottom: spacing.lg,
-    borderWidth: 1,
-    borderColor: colors.border,
-  },
-  logoModeLabel: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: colors.textMuted,
-    marginBottom: 6,
-    textAlign: 'center',
-  },
-  logoModeTabs: {
+  storeCodeTopRow: {
     flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+  },
+  storeCodeLabelRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
     gap: 6,
   },
-  logoModeTab: {
-    flex: 1,
-    paddingVertical: 7,
-    borderRadius: radius.sm,
+  storeCodeLabel: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#94A3B8',
+  },
+  storeCodeVal: {
+    fontSize: 26,
+    fontWeight: '800',
+    color: '#34D399',
+    letterSpacing: 1,
+    marginTop: 2,
+  },
+  storeCodeHint: {
+    fontSize: 12,
+    color: '#CBD5E1',
+    lineHeight: 18,
+  },
+  copyCodeBtn: {
+    flexDirection: 'row',
     alignItems: 'center',
+    gap: 6,
+    backgroundColor: colors.primary,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: 12,
+  },
+  copyCodeBtnText: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#FFFFFF',
+  },
+
+  statsCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: colors.surface,
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: colors.border,
+    paddingHorizontal: 22,
+    paddingVertical: 18,
+    gap: 20,
+    ...shadow.sm,
+  },
+  statCol: {
+    alignItems: 'center',
+    minWidth: 56,
+  },
+  statVal: {
+    fontSize: 24,
+    fontWeight: '800',
+  },
+  statLbl: {
+    fontSize: 11.5,
+    fontWeight: '600',
+    color: colors.textMuted,
+    marginTop: 2,
+  },
+  statDivider: {
+    width: 1,
+    height: 36,
+    backgroundColor: colors.borderLight,
+  },
+
+  /* Section Header + Filters */
+  sectionBar: {
+    gap: 10,
+    marginBottom: 14,
+  },
+  sectionBarDesktop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 16,
+  },
+  sectionTitleLine: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+  },
+  sectionTitle: {
+    fontSize: 16,
+    fontWeight: '800',
+    color: colors.text,
+  },
+  mobileAddBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: colors.primary,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 10,
+  },
+  mobileAddBtnText: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: '#FFFFFF',
+  },
+  filterPillsRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
+  filterPill: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 999,
     backgroundColor: colors.surface,
     borderWidth: 1,
     borderColor: colors.border,
   },
-  logoModeTabActive: {
+  filterPillActive: {
     backgroundColor: colors.primary,
     borderColor: colors.primary,
   },
-  logoModeTabText: {
+  filterPillText: {
     fontSize: 12,
-    fontWeight: '600',
+    fontWeight: '700',
     color: colors.textSecondary,
   },
-  logoModeTabTextActive: {
+  filterPillTextActive: {
     color: '#FFFFFF',
-    fontWeight: '700',
-  },
-  topStoreLogo: {
-    width: 64,
-    height: 64,
-    borderRadius: 16,
-    marginBottom: 12,
-    borderWidth: 1,
-    borderColor: colors.border,
-  },
-  storeBadgeWrap: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: colors.primarySoft,
-    paddingHorizontal: 12,
-    paddingVertical: 4,
-    borderRadius: radius.pill,
-    marginBottom: spacing.md,
-  },
-  storeBadge: {
-    color: colors.primary,
-    fontSize: fontSize.sm,
-    fontWeight: '700',
-    marginLeft: 6,
-  },
-  mainTitle: {
-    fontSize: fontSize.xl,
-    fontWeight: '700',
-    color: colors.text,
-    marginBottom: 4,
-    textAlign: 'center',
-  },
-  subTitle: {
-    fontSize: fontSize.md,
-    color: colors.textSecondary,
-    textAlign: 'center',
-    marginBottom: spacing.xl,
-  },
-  qrContainer: {
-    padding: 14,
-    backgroundColor: colors.surface,
-    borderRadius: radius.md,
-    borderWidth: 1,
-    borderColor: colors.border,
-    marginBottom: spacing.lg,
-  },
-  qrInnerWrap: {
-    position: 'relative',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  qrCenterLogoBadge: {
-    position: 'absolute',
-    width: 52,
-    height: 52,
-    borderRadius: 12,
-    backgroundColor: '#FFFFFF',
-    padding: 4,
-    alignItems: 'center',
-    justifyContent: 'center',
-    ...shadow.sm,
-  },
-  qrCenterLogoImg: {
-    width: 44,
-    height: 44,
-    borderRadius: 9,
-  },
-  qrLoadingBox: {
-    width: 220,
-    height: 220,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  generateBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: colors.primarySoft,
-    borderWidth: 1,
-    borderColor: colors.primaryBorder,
-    paddingVertical: 10,
-    paddingHorizontal: 16,
-    borderRadius: radius.sm,
-    marginBottom: spacing.lg,
-  },
-  generateBtnText: {
-    color: colors.primary,
-    fontWeight: '700',
-    fontSize: fontSize.sm + 1,
-    marginLeft: 6,
-  },
-  inputBox: {
-    width: '100%',
-    backgroundColor: colors.bg,
-    padding: spacing.md,
-    borderRadius: radius.md,
-    borderWidth: 1,
-    borderColor: colors.border,
-    marginBottom: spacing.lg,
-  },
-  inputHeaderRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 8,
-  },
-  inputLabelRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-  },
-  inputLabel: {
-    fontSize: fontSize.sm,
-    fontWeight: '700',
-    color: colors.textSecondary,
-    marginLeft: 4,
-  },
-  copyBtnHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: colors.primarySoft,
-    paddingVertical: 4,
-    paddingHorizontal: 8,
-    borderRadius: radius.sm,
-    borderWidth: 1,
-    borderColor: colors.primaryBorder,
-  },
-  copyLinkBtnText: {
-    fontSize: fontSize.sm,
-    color: colors.primary,
-    fontWeight: '700',
-    marginLeft: 4,
-  },
-  input: {
-    backgroundColor: colors.surface,
-    borderWidth: 1,
-    borderColor: colors.borderStrong,
-    borderRadius: radius.sm,
-    padding: 10,
-    fontSize: fontSize.sm,
-    color: colors.text,
-    maxHeight: 70,
-  },
-  actionRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    width: '100%',
-  },
-  btn: {
-    flex: 0.48,
-    flexDirection: 'row',
-    height: 46,
-    borderRadius: radius.md,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  downloadBtn: {
-    backgroundColor: colors.primary,
-  },
-  printBtn: {
-    backgroundColor: colors.info,
-  },
-  btnText: {
-    color: colors.textOnPrimary,
-    fontSize: fontSize.md,
-    fontWeight: '700',
-    marginLeft: 6,
-  },
-  instructionCard: {
-    width: '100%',
-    maxWidth: 480,
-    backgroundColor: colors.infoSoft,
-    borderRadius: radius.md,
-    padding: spacing.lg,
-    borderWidth: 1,
-    borderColor: colors.infoBorder,
-  },
-  instructionTitleRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    marginBottom: 8,
-  },
-  instructionTitle: {
-    fontSize: fontSize.md,
-    fontWeight: '700',
-    color: colors.info,
-    marginLeft: 6,
-  },
-  instructionText: {
-    fontSize: fontSize.sm + 1,
-    color: colors.info,
-    lineHeight: 20,
-    marginBottom: 4,
   },
 
-  /* Modal ยืนยัน */
-  modalOverlay: {
-    flex: 1,
-    backgroundColor: 'rgba(15, 23, 42, 0.5)',
-    justifyContent: 'center',
+  /* Loading & Empty */
+  loadingBox: {
+    paddingVertical: 48,
     alignItems: 'center',
-    padding: spacing.xl,
+    gap: 10,
   },
-  modalCard: {
+  loadingText: {
+    fontSize: 13,
+    color: colors.textMuted,
+  },
+  emptyCard: {
     width: '100%',
-    maxWidth: 400,
     backgroundColor: colors.surface,
-    borderRadius: 20,
-    padding: 24,
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: colors.borderLight,
+    padding: 32,
     alignItems: 'center',
-    ...shadow.raised,
+    ...shadow.sm,
   },
-  modalIconCircle: {
+  emptyIconCircle: {
     width: 56,
     height: 56,
     borderRadius: 28,
-    backgroundColor: colors.warningSoft,
-    justifyContent: 'center',
+    backgroundColor: colors.surfaceSubtle,
     alignItems: 'center',
-    marginBottom: 14,
+    justifyContent: 'center',
+    marginBottom: 10,
   },
-  modalTitle: {
-    fontSize: 18,
+  emptyTitle: {
+    fontSize: 15.5,
     fontWeight: '700',
     color: colors.text,
-    textAlign: 'center',
   },
-  modalDesc: {
-    fontSize: 14,
+  emptyDesc: {
+    fontSize: 12.5,
     color: colors.textMuted,
     textAlign: 'center',
-    marginTop: 8,
-    marginBottom: 22,
-    lineHeight: 20,
+    marginTop: 4,
+    lineHeight: 19,
   },
-  modalBtnRow: {
-    flexDirection: 'row',
+
+  /* Staff Cards Grid */
+  cardsGrid: {
     width: '100%',
     gap: 12,
   },
-  modalCancelBtn: {
-    flex: 1,
-    height: 46,
-    borderRadius: 12,
-    backgroundColor: colors.surfaceSubtle,
+  cardsGridDesktop: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'space-between',
+    gap: 16,
+  },
+  staffCard: {
+    width: '100%',
+    backgroundColor: colors.surface,
+    borderRadius: 16,
     borderWidth: 1,
     borderColor: colors.border,
+    padding: 15,
+    ...shadow.sm,
+  },
+  staffCardDesktop: {
+    width: '48.8%',
+  },
+  staffCardInactive: {
+    borderColor: '#FCA5A5',
+  },
+  staffTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  staffAvatar: {
+    width: 44,
+    height: 44,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  staffNameLine: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
+  staffName: {
+    fontSize: 15,
+    fontWeight: '800',
+    color: colors.text,
+  },
+  roleBadge: {
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 999,
+  },
+  roleBadgeText: {
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  staffMetaLine: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginTop: 4,
+  },
+  staffUsername: {
+    fontSize: 12.5,
+    fontWeight: '500',
+    color: colors.textMuted,
+  },
+  statusDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 4,
+    marginLeft: 2,
+  },
+  statusText: {
+    fontSize: 11.5,
+    fontWeight: '700',
+  },
+  cardDivider: {
+    height: 1,
+    backgroundColor: colors.borderLight,
+    marginVertical: 12,
+  },
+  cardActionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  toggleActiveBtn: {
+    flex: 1,
+    paddingVertical: 8,
+    paddingHorizontal: 10,
+    borderRadius: 9,
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: colors.border,
+    alignItems: 'center',
+  },
+  toggleActiveBtnEnable: {
+    backgroundColor: colors.primarySoft,
+    borderColor: colors.primaryBorder,
+  },
+  toggleActiveBtnText: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: colors.textSecondary,
+  },
+  editBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    borderRadius: 9,
+    backgroundColor: '#EFF6FF',
+    borderWidth: 1,
+    borderColor: '#BFDBFE',
+  },
+  editBtnText: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: colors.info,
+  },
+  deleteBtn: {
+    paddingVertical: 8,
+    paddingHorizontal: 10,
+    borderRadius: 9,
+    backgroundColor: '#FFF1F2',
+    borderWidth: 1,
+    borderColor: '#FECDD3',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+
+  /* Modal */
+  modalOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(15, 23, 42, 0.55)',
     justifyContent: 'center',
     alignItems: 'center',
+    padding: 16,
+  },
+  modalCard: {
+    width: '100%',
+    maxWidth: 420,
+    maxHeight: '90%',
+    backgroundColor: colors.surface,
+    borderRadius: 24,
+    padding: 20,
+    borderWidth: 1,
+    borderColor: colors.border,
+    ...shadow.raised,
+  },
+  modalHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+  },
+  modalHeaderLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flex: 1,
+    gap: 12,
+  },
+  modalIconBox: {
+    width: 42,
+    height: 42,
+    borderRadius: 12,
+    backgroundColor: colors.primarySoft,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  modalTitle: {
+    fontSize: 16.5,
+    fontWeight: '800',
+    color: colors.text,
+  },
+  modalStoreRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    marginTop: 2,
+  },
+  modalStoreText: {
+    fontSize: 12,
+    color: colors.textMuted,
+    fontWeight: '500',
+  },
+  modalCloseBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: colors.surfaceSubtle,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  modalDivider: {
+    height: 1,
+    backgroundColor: colors.borderLight,
+    marginVertical: 14,
+  },
+
+  fieldGroup: {
+    marginBottom: 13,
+  },
+  fieldLabelRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 6,
+  },
+  fieldLabel: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: colors.textSecondary,
+    marginBottom: 6,
+  },
+  reqStar: {
+    color: colors.danger,
+  },
+  lockedHint: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: colors.textFaint,
+    marginBottom: 6,
+  },
+  inputBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    minHeight: 46,
+  },
+  inputBoxFocused: {
+    backgroundColor: '#FFFFFF',
+    borderColor: colors.primary,
+    borderWidth: 1.5,
+  },
+  inputBoxDisabled: {
+    backgroundColor: '#F1F5F9',
+    borderColor: colors.borderLight,
+  },
+  textInput: {
+    flex: 1,
+    minWidth: 0,
+    fontSize: 14,
+    color: colors.text,
+    paddingVertical: 10,
+    ...(Platform.OS === 'web' ? { outlineStyle: 'none' } : {}),
+  },
+  eyeBtn: {
+    padding: 4,
+  },
+
+  roleCardsRow: {
+    flexDirection: 'row',
+    gap: 10,
+  },
+  roleCard: {
+    flex: 1,
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: 14,
+    padding: 12,
+    gap: 6,
+  },
+  roleCardCashierActive: {
+    backgroundColor: '#ECFDF5',
+    borderColor: colors.primary,
+    borderWidth: 1.8,
+  },
+  roleCardKitchenActive: {
+    backgroundColor: '#FFFBEB',
+    borderColor: colors.warning,
+    borderWidth: 1.8,
+  },
+  roleCardTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 2,
+  },
+  roleCardIcon: {
+    width: 34,
+    height: 34,
+    borderRadius: 9,
+    backgroundColor: '#E2E8F0',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  roleCardTitle: {
+    fontSize: 14,
+    fontWeight: '800',
+    color: colors.textSecondary,
+  },
+  roleCardDesc: {
+    fontSize: 11.5,
+    color: colors.textMuted,
+  },
+
+  modalFooter: {
+    flexDirection: 'row',
+    gap: 10,
+  },
+  modalCancelBtn: {
+    flex: 1,
+    paddingVertical: 12,
+    borderRadius: 12,
+    backgroundColor: colors.surfaceSubtle,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   modalCancelText: {
     fontSize: 14,
     fontWeight: '700',
     color: colors.textSecondary,
   },
-  modalConfirmBtn: {
+  modalSaveBtn: {
     flex: 1,
-    height: 46,
+    paddingVertical: 12,
     borderRadius: 12,
     backgroundColor: colors.primary,
-    justifyContent: 'center',
     alignItems: 'center',
+    justifyContent: 'center',
   },
-  modalConfirmText: {
+  modalSaveText: {
     fontSize: 14,
     fontWeight: '700',
     color: '#FFFFFF',
+  },
+  staffPhoneText: {
+    fontSize: 12,
+    color: colors.textSecondary,
+    fontWeight: '500',
+  },
+  staffStatusLine: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginTop: 5,
+  },
+  statusInline: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+  lineBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 999,
+  },
+  lineBadgeLinked: {
+    backgroundColor: '#DCFCE7',
+  },
+  lineBadgeUnlinked: {
+    backgroundColor: colors.surfaceSubtle,
+  },
+  lineBadgeText: {
+    fontSize: 10.5,
+    fontWeight: '700',
+    color: colors.textMuted,
+  },
+  passwordPolicyNote: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 8,
+    backgroundColor: colors.primarySoft,
+    borderWidth: 1,
+    borderColor: colors.primaryBorder,
+    borderRadius: 12,
+    padding: 11,
+    marginBottom: 13,
+  },
+  passwordPolicyText: {
+    flex: 1,
+    fontSize: 11.5,
+    color: colors.primaryDark,
+    lineHeight: 17,
+    fontWeight: '500',
+  },
+  lineOaCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 14,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: '#BBF7D0',
+    borderRadius: radius.lg,
+    padding: 14,
+    marginBottom: 18,
+    ...shadow.sm,
+  },
+  lineQrBox: {
+    padding: 8,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: colors.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  lineOaInfo: {
+    flex: 1,
+    minWidth: 0,
+  },
+  lineOaTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 6,
+    marginBottom: 4,
+  },
+  lineOaTitle: {
+    fontSize: 14,
+    fontWeight: '800',
+    color: colors.text,
+  },
+  lineOaIdBadge: {
+    backgroundColor: '#DCFCE7',
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 999,
+  },
+  lineOaIdText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#15803D',
+  },
+  lineOaDesc: {
+    fontSize: 12,
+    color: colors.textSecondary,
+    lineHeight: 17,
+    marginBottom: 10,
+  },
+  lineOaBtnRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  lineOpenBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: '#06C755',
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 9,
+  },
+  lineOpenBtnText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#FFFFFF',
+  },
+  lineCopyBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: colors.surfaceSubtle,
+    borderWidth: 1,
+    borderColor: colors.border,
+    paddingHorizontal: 11,
+    paddingVertical: 7,
+    borderRadius: 9,
+  },
+  lineCopyBtnText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: colors.textSecondary,
+  },
+  storeCodeGuideBox: {
+    marginTop: 12,
+    padding: 10,
+    borderRadius: 10,
+    backgroundColor: 'rgba(255, 255, 255, 0.08)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.14)',
+    gap: 3,
+  },
+  storeCodeGuideTitle: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#A7F3D0',
+    marginBottom: 2,
+  },
+  storeCodeGuideStep: {
+    fontSize: 11.5,
+    color: '#E2E8F0',
+    lineHeight: 17,
   },
 });

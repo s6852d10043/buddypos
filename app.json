@@ -15,7 +15,11 @@
     },
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "com.buddypos.app"
+      "bundleIdentifier": "com.buddypos.app",
+      "infoPlist": {
+        "NSBluetoothAlwaysUsageDescription": "ขออนุญาตใช้งาน Bluetooth เพื่อเชื่อมต่อเครื่องพิมพ์ใบเสร็จความร้อน",
+        "NSBluetoothPeripheralUsageDescription": "ขออนุญาตใช้งาน Bluetooth เพื่อเชื่อมต่อเครื่องพิมพ์ใบเสร็จความร้อน"
+      }
     },
     "android": {
       "package": "com.buddypos.app",
@@ -27,7 +31,12 @@
       "permissions": [
         "android.permission.CAMERA",
         "android.permission.RECORD_AUDIO",
-        "android.permission.VIBRATE"
+        "android.permission.VIBRATE",
+        "android.permission.BLUETOOTH",
+        "android.permission.BLUETOOTH_ADMIN",
+        "android.permission.BLUETOOTH_CONNECT",
+        "android.permission.BLUETOOTH_SCAN",
+        "android.permission.ACCESS_FINE_LOCATION"
       ]
     },
     "web": {

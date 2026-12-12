@@ -17,10 +17,12 @@ import {
   Share,
 } from 'react-native';
 import QRCode from 'react-native-qrcode-svg';
+import QRCodeLib from 'qrcode';
 import * as Clipboard from 'expo-clipboard';
 import { supabase } from '../lib/supabase';
 import Icon from '../theme/Icon';
 import { colors, spacing, radius, fontSize, shadow } from '../theme';
+import { showAppAlert, showAppConfirm } from '../components/AppDialogHost';
 
 export default function TableManagementScreen({ store, onBack }) {
   const restaurantId = store?.restaurantId || store?.id;
@@ -36,6 +38,7 @@ export default function TableManagementScreen({ store, onBack }) {
   const [singleModalVisible, setSingleModalVisible] = useState(false);
   const [editingTable, setEditingTable] = useState(null);
   const [tableNumber, setTableNumber] = useState('');
+  const [tableCapacity, setTableCapacity] = useState('4');
 
   // State สำหรับ Modal สร้างทีละหลายโต๊ะ
   const [bulkModalVisible, setBulkModalVisible] = useState(false);
@@ -51,6 +54,11 @@ export default function TableManagementScreen({ store, onBack }) {
   const [selectedTableIds, setSelectedTableIds] = useState([]);
   const [printWidthCm, setPrintWidthCm] = useState('5'); // ขนาดความกว้าง (cm)
   const [printHeightCm, setPrintHeightCm] = useState('5'); // ขนาดความสูง (cm)
+
+  // State โหมดเลือกหลายโต๊ะเพื่อลบพร้อมกัน
+  const [selectMode, setSelectMode] = useState(false);
+  const [bulkDeleteIds, setBulkDeleteIds] = useState([]);
+  const [bulkDeleting, setBulkDeleting] = useState(false);
 
   const [submitting, setSubmitting] = useState(false);
 
@@ -169,9 +177,11 @@ export default function TableManagementScreen({ store, onBack }) {
     if (table) {
       setEditingTable(table);
       setTableNumber(table.table_number);
+      setTableCapacity(String(table.capacity || 4));
     } else {
       setEditingTable(null);
       setTableNumber('');
+      setTableCapacity('4');
     }
     setSingleModalVisible(true);
   };
@@ -230,16 +240,14 @@ export default function TableManagementScreen({ store, onBack }) {
     const normalizedName = formatTableDisplayName(tableNumber);
     if (!normalizedName) {
       const msg = 'กรุณากรอกชื่อหรือหมายเลขโต๊ะ';
-      if (Platform.OS === 'web') alert(msg);
-      else Alert.alert('คำเตือน', msg);
+      showAppAlert('คำเตือน', msg, { type: 'warning' });
       return;
     }
 
     const localDup = findDuplicateTable(normalizedName, tables, editingTable?.id);
     if (localDup) {
       const msg = `โต๊ะ "${normalizedName}" ซ้ำกับ "${localDup.table_number}" ที่มีอยู่ในร้านแล้ว กรุณาใช้ชื่อหรือหมายเลขอื่น`;
-      if (Platform.OS === 'web') alert(msg);
-      else Alert.alert('ชื่อโต๊ะซ้ำในร้าน', msg);
+      showAppAlert('ชื่อโต๊ะซ้ำในร้าน', msg, { type: 'warning' });
       return;
     }
 
@@ -256,15 +264,16 @@ export default function TableManagementScreen({ store, onBack }) {
       const dbDup = findDuplicateTable(normalizedName, latestTables || tables, editingTable?.id);
       if (dbDup) {
         const msg = `โต๊ะ "${normalizedName}" ซ้ำกับ "${dbDup.table_number}" ที่มีอยู่ในร้านแล้ว กรุณาใช้ชื่อหรือหมายเลขอื่น`;
-        if (Platform.OS === 'web') alert(msg);
-        else Alert.alert('ชื่อโต๊ะซ้ำในร้าน', msg);
+        showAppAlert('ชื่อโต๊ะซ้ำในร้าน', msg, { type: 'warning' });
         return;
       }
+
+      const parsedCapacity = Math.max(1, parseInt(String(tableCapacity || '4').replace(/[^0-9]/g, ''), 10) || 4);
 
       if (editingTable) {
         const { error } = await supabase
           .from('tables')
-          .update({ table_number: normalizedName })
+          .update({ table_number: normalizedName, capacity: parsedCapacity })
           .eq('id', editingTable.id);
 
         if (error) throw error;
@@ -273,6 +282,7 @@ export default function TableManagementScreen({ store, onBack }) {
           {
             restaurant_id: restaurantId,
             table_number: normalizedName,
+            capacity: parsedCapacity,
             status: 'available',
             qr_token: generateUniqueToken(),
           },
@@ -288,8 +298,7 @@ export default function TableManagementScreen({ store, onBack }) {
     } catch (error) {
       console.error('Save Table Error:', error);
       const errorMsg = error.message || 'ไม่สามารถบันทึกข้อมูลได้';
-      if (Platform.OS === 'web') alert(errorMsg);
-      else Alert.alert('เกิดข้อผิดพลาด', errorMsg);
+      showAppAlert('เกิดข้อผิดพลาด', errorMsg, { type: 'error' });
     } finally {
       isSavingTableRef.current = false;
       if (isMountedRef.current) {
@@ -304,8 +313,7 @@ export default function TableManagementScreen({ store, onBack }) {
     const count = parseInt(bulkCount, 10);
     if (isNaN(count) || count <= 0) {
       const msg = 'กรุณาระบุจำนวนโต๊ะที่ถูกต้อง';
-      if (Platform.OS === 'web') alert(msg);
-      else Alert.alert('คำเตือน', msg);
+      showAppAlert('คำเตือน', msg, { type: 'warning' });
       return;
     }
 
@@ -350,8 +358,7 @@ export default function TableManagementScreen({ store, onBack }) {
     } catch (error) {
       console.error('Bulk Create Error:', error);
       const errorMsg = error.message || 'ไม่สามารถสร้างโต๊ะได้';
-      if (Platform.OS === 'web') alert(errorMsg);
-      else Alert.alert('เกิดข้อผิดพลาด', errorMsg);
+      showAppAlert('เกิดข้อผิดพลาด', errorMsg, { type: 'error' });
     } finally {
       isBulkAddingRef.current = false;
       if (isMountedRef.current) {
@@ -365,8 +372,7 @@ export default function TableManagementScreen({ store, onBack }) {
 
     if (table.status === 'occupied') {
       const msg = `ไม่สามารถลบ ${table.table_number} ได้ เนื่องจากกำลังมีลูกค้าใช้งานอยู่ (กรุณาเช็กบิลหรือเคลียร์โต๊ะก่อนลบ)`;
-      if (Platform.OS === 'web') alert(msg);
-      else Alert.alert('ไม่สามารถลบโต๊ะได้', msg);
+      showAppAlert('ไม่สามารถลบโต๊ะได้', msg, { type: 'error' });
       return;
     }
 
@@ -394,16 +400,112 @@ export default function TableManagementScreen({ store, onBack }) {
       }
     };
 
-    if (Platform.OS === 'web') {
-      if (confirm(`คุณต้องการลบ "${table.table_number}" ใช่หรือไม่?`)) {
-        confirmAction();
-      }
-    } else {
-      Alert.alert('ยืนยันการลบ', `คุณต้องการลบ "${table.table_number}" ใช่หรือไม่?`, [
-        { text: 'ยกเลิก', style: 'cancel' },
-        { text: 'ลบ', style: 'destructive', onPress: confirmAction },
-      ]);
+    showAppConfirm(
+      'ยืนยันการลบ',
+      `คุณต้องการลบ "${table.table_number}" ใช่หรือไม่?`,
+      confirmAction,
+      { tone: 'danger', confirmLabel: 'ลบ' }
+    );
+  };
+
+  // -------------------------------------------------------------
+  // โหมดเลือกหลายโต๊ะเพื่อลบพร้อมกัน (Multi-Select Bulk Delete)
+  // -------------------------------------------------------------
+  const deletableTables = tables.filter((t) => t.status !== 'occupied');
+  const isAllDeletableSelected =
+    deletableTables.length > 0 &&
+    deletableTables.every((t) => bulkDeleteIds.includes(t.id));
+
+  const handleToggleSelectMode = () => {
+    setSelectMode((prev) => {
+      if (prev) setBulkDeleteIds([]);
+      return !prev;
+    });
+  };
+
+  const handleToggleBulkSelect = (table) => {
+    if (table.status === 'occupied') {
+      showAppAlert(
+        'ไม่สามารถเลือกโต๊ะนี้ได้',
+        `${table.table_number} กำลังมีลูกค้าใช้งานอยู่ กรุณาเช็กบิลหรือเคลียร์โต๊ะก่อนลบ`,
+        { type: 'warning' }
+      );
+      return;
     }
+    setBulkDeleteIds((prev) =>
+      prev.includes(table.id)
+        ? prev.filter((id) => id !== table.id)
+        : [...prev, table.id]
+    );
+  };
+
+  const handleToggleSelectAllDeletable = () => {
+    if (isAllDeletableSelected) {
+      setBulkDeleteIds([]);
+    } else {
+      setBulkDeleteIds(deletableTables.map((t) => t.id));
+    }
+  };
+
+  const handleBulkDeleteTables = () => {
+    if (isDeletingTableRef.current || bulkDeleting) return;
+    const targetTables = tables.filter(
+      (t) => bulkDeleteIds.includes(t.id) && t.status !== 'occupied'
+    );
+    if (targetTables.length === 0) {
+      showAppAlert('ยังไม่ได้เลือกโต๊ะ', 'กรุณาแตะเลือกโต๊ะว่างที่ต้องการลบอย่างน้อย 1 โต๊ะ', {
+        type: 'warning',
+      });
+      return;
+    }
+
+    const targetIds = targetTables.map((t) => t.id);
+    const previewNames = targetTables
+      .slice(0, 5)
+      .map((t) => t.table_number)
+      .join(', ');
+    const moreText =
+      targetTables.length > 5 ? ` และอีก ${targetTables.length - 5} โต๊ะ` : '';
+
+    showAppConfirm(
+      `ยืนยันการลบ ${targetTables.length} โต๊ะพร้อมกัน`,
+      `คุณต้องการลบโต๊ะที่เลือกทั้งหมด ${targetTables.length} โต๊ะ (${previewNames}${moreText}) ใช่หรือไม่?\n\nQR Code ของโต๊ะเหล่านี้จะไม่สามารถใช้งานได้อีก`,
+      async () => {
+        if (isDeletingTableRef.current) return;
+        try {
+          isDeletingTableRef.current = true;
+          if (isMountedRef.current) setBulkDeleting(true);
+          const { error } = await supabase
+            .from('tables')
+            .delete()
+            .in('id', targetIds)
+            .eq('restaurant_id', restaurantId);
+
+          if (error) throw error;
+          if (isMountedRef.current) {
+            setBulkDeleteIds([]);
+            setSelectMode(false);
+            await fetchTables();
+            showAppAlert(
+              'ลบโต๊ะสำเร็จ',
+              `ลบโต๊ะทั้งหมด ${targetTables.length} โต๊ะเรียบร้อยแล้ว`,
+              { type: 'success' }
+            );
+          }
+        } catch (error) {
+          console.error('Bulk Delete Tables Error:', error);
+          if (isMountedRef.current) {
+            showAppAlert('เกิดข้อผิดพลาด', error.message || 'ไม่สามารถลบโต๊ะที่เลือกได้', {
+              type: 'error',
+            });
+          }
+        } finally {
+          isDeletingTableRef.current = false;
+          if (isMountedRef.current) setBulkDeleting(false);
+        }
+      },
+      { tone: 'danger', confirmLabel: `ยืนยันลบ ${targetTables.length} โต๊ะ`, requireDeleteWord: true }
+    );
   };
 
   const handleRegenerateToken = async (table) => {
@@ -430,14 +532,12 @@ export default function TableManagementScreen({ store, onBack }) {
         }
 
         const msg = 'เปลี่ยนลิงก์ QR Code ใหม่เรียบร้อยแล้ว (ลิงก์เก่าจะไม่สามารถใช้งานได้อีก)';
-        if (Platform.OS === 'web') alert(msg);
-        else Alert.alert('สำเร็จ', msg);
+        showAppAlert('สำเร็จ', msg, { type: 'success' });
 
       } catch (error) {
         console.error('Regenerate Token Error:', error);
         const errorMsg = error.message || 'ไม่สามารถเปลี่ยนลิงก์ได้';
-        if (Platform.OS === 'web') alert(errorMsg);
-        else Alert.alert('เกิดข้อผิดพลาด', errorMsg);
+        showAppAlert('เกิดข้อผิดพลาด', errorMsg, { type: 'error' });
       } finally {
         isResettingQrRef.current = false;
         if (isMountedRef.current) {
@@ -446,20 +546,12 @@ export default function TableManagementScreen({ store, onBack }) {
       }
     };
 
-    if (Platform.OS === 'web') {
-      if (confirm(`คุณต้องการรีเซ็ตและสร้างลิงก์ใหม่สำหรับ "${table.table_number}" ใช่หรือไม่?\n\n* QR Code หรือลิงก์เก่าที่เคยปริ้นท์ไว้จะใช้ไม่ได้ทันที`)) {
-        confirmAction();
-      }
-    } else {
-      Alert.alert(
-        'ยืนยันการเปลี่ยน QR Code',
-        `คุณต้องการรีเซ็ตและสร้างลิงก์ใหม่สำหรับ "${table.table_number}" ใช่หรือไม่?\n\n(QR Code เก่าที่เคยปริ้นท์ไว้จะใช้ไม่ได้ทันที)`,
-        [
-          { text: 'ยกเลิก', style: 'cancel' },
-          { text: 'เปลี่ยนลิงก์ใหม่', style: 'destructive', onPress: confirmAction },
-        ]
-      );
-    }
+    showAppConfirm(
+      'ยืนยันการเปลี่ยน QR Code',
+      `คุณต้องการรีเซ็ตและสร้างลิงก์ใหม่สำหรับ "${table.table_number}" ใช่หรือไม่?\n\n(QR Code เก่าที่เคยปริ้นท์ไว้จะใช้ไม่ได้ทันที)`,
+      confirmAction,
+      { tone: 'danger', confirmLabel: 'เปลี่ยนลิงก์ใหม่' }
+    );
   };
 
   const copyTableUrl = async (table) => {
@@ -472,154 +564,236 @@ export default function TableManagementScreen({ store, onBack }) {
         await Clipboard.setStringAsync(url);
       }
       const msg = 'คัดลอกลิงก์ประจำโต๊ะเรียบร้อยแล้ว!';
-      if (Platform.OS === 'web') alert(msg);
-      else Alert.alert('สำเร็จ', msg);
+      showAppAlert('สำเร็จ', msg, { type: 'success' });
     } catch (err) {
       console.error('Copy Table URL Error:', err);
-      Alert.alert('เกิดข้อผิดพลาด', 'ไม่สามารถคัดลอกลิงก์ได้');
+      showAppAlert('เกิดข้อผิดพลาด', 'ไม่สามารถคัดลอกลิงก์ได้', { type: 'error' });
     }
   };
 
-  // ฟังก์ชันคำสั่งพิมพ์ระบบ QR Code (รองรับ Web Print)
+  // Helper: สร้าง QR Code เป็น SVG ในตัว (คมชัด 100% ไม่ง้อเว็บนอก โหลดทันทุกเครื่อง)
+  const buildQrSvgMarkup = (text) => {
+    try {
+      const qr = QRCodeLib.create(String(text || ''), { errorCorrectionLevel: 'H' });
+      const size = qr.modules.size;
+      const data = qr.modules.data;
+      let path = '';
+      for (let r = 0; r < size; r++) {
+        for (let c = 0; c < size; c++) {
+          if (data[r * size + c]) {
+            path += `M${c},${r}h1v1h-1z`;
+          }
+        }
+      }
+      return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${size} ${size}" shape-rendering="crispEdges" class="qr-img"><rect width="100%" height="100%" fill="#ffffff"/><path d="${path}" fill="#000000"/></svg>`;
+    } catch (e) {
+      const fallbackUrl = `https://api.qrserver.com/v1/create-qr-code/?size=300x300&ecc=H&data=${encodeURIComponent(text || '')}`;
+      return `<img src="${fallbackUrl}" class="qr-img" />`;
+    }
+  };
+
+  // ฟังก์ชันคำสั่งพิมพ์ระบบ QR Code (รองรับทุกเครื่อง/เบราว์เซอร์ ไม่ติด Pop-up Blocker)
   const handleExecutePrint = () => {
     const selectedTables = tables.filter((t) => selectedTableIds.includes(t.id));
 
     if (selectedTables.length === 0) {
       const msg = 'กรุณาเลือกอย่างน้อย 1 โต๊ะเพื่อทำการพิมพ์';
-      if (Platform.OS === 'web') alert(msg);
-      else Alert.alert('คำเตือน', msg);
+      showAppAlert('คำเตือน', msg, { type: 'warning' });
       return;
     }
 
-    const wCm = parseFloat(printWidthCm) || 5;
-    const hCm = parseFloat(printHeightCm) || 5;
+    const wCm = Math.max(3, Math.min(20, parseFloat(printWidthCm) || 5));
+    const hCm = Math.max(3, Math.min(28, parseFloat(printHeightCm) || 5));
 
-    if (Platform.OS === 'web') {
-      // สร้างหน้าต่างพิมพ์สำหรับ Web
-      const printWindow = window.open('', '_blank');
+    if (Platform.OS === 'web' && typeof document !== 'undefined') {
+      const escHtml = (s) =>
+        String(s ?? '')
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;');
+
       let qrCardsHtml = '';
-
       const showCenterLogo = Boolean(storeLogoUrl);
 
       selectedTables.forEach((table) => {
         const url = getTableUrl(table);
-        const qrApiUrl = `https://api.qrserver.com/v1/create-qr-code/?size=300x300&ecc=H&data=${encodeURIComponent(url)}`;
-        
+        const qrSvg = buildQrSvgMarkup(url);
+
         qrCardsHtml += `
           <div class="qr-card" style="width: ${wCm}cm; height: ${hCm}cm;">
-            <div class="store-name">${restaurantName}</div>
-            <div class="table-name">${table.table_number}</div>
+            <div class="store-name">${escHtml(restaurantName)}</div>
+            <div class="table-name">${escHtml(table.table_number)}</div>
             <div class="qr-wrap">
-              <img src="${qrApiUrl}" class="qr-img" />
-              ${showCenterLogo ? `<div class="center-logo-box"><img src="${storeLogoUrl}" class="center-logo-img" /></div>` : ''}
+              ${qrSvg}
+              ${showCenterLogo ? `<div class="center-logo-box"><img src="${escHtml(storeLogoUrl)}" class="center-logo-img" /></div>` : ''}
             </div>
             <div class="scan-tip">สแกนเพื่อสั่งอาหาร</div>
           </div>
         `;
       });
 
-      printWindow.document.write(`
-        <!DOCTYPE html>
-        <html>
-          <head>
-            <title>พิมพ์ QR Code โต๊ะอาหาร</title>
-            <style>
-              @page { margin: 10mm; }
-              body {
-                font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif;
-                margin: 0;
-                padding: 10px;
-                display: flex;
-                flex-wrap: wrap;
-                gap: 15px;
-                background-color: #ffffff;
-              }
-              .qr-card {
-                border: 2px dashed #333;
-                border-radius: 8px;
-                padding: 8px;
-                box-sizing: border-box;
-                display: flex;
-                flex-direction: column;
-                align-items: center;
-                justify-content: space-between;
-                text-align: center;
-                page-break-inside: avoid;
-              }
-              .top-store-logo {
-                width: 28px;
-                height: 28px;
-                border-radius: 6px;
-                object-fit: cover;
-                border: 1px solid #e2e8f0;
-              }
-              .store-name {
-                font-size: 10pt;
-                color: #555;
-                font-weight: bold;
-                white-space: nowrap;
-                overflow: hidden;
-                text-overflow: ellipsis;
-                max-width: 100%;
-              }
-              .table-name {
-                font-size: 14pt;
-                font-weight: bold;
-                color: #000;
-                margin: 2px 0;
-              }
-              .qr-wrap {
-                position: relative;
-                width: 68%;
-                max-height: 56%;
-                display: flex;
-                align-items: center;
-                justify-content: center;
-              }
-              .qr-img {
-                width: 100%;
-                height: auto;
-                max-height: 100%;
-                object-fit: contain;
-              }
-              .center-logo-box {
-                position: absolute;
-                width: 24%;
-                height: 24%;
-                background: #ffffff;
-                border-radius: 6px;
-                padding: 2px;
-                display: flex;
-                align-items: center;
-                justify-content: center;
-                box-sizing: border-box;
-              }
-              .center-logo-img {
-                width: 100%;
-                height: 100%;
-                border-radius: 4px;
-                object-fit: cover;
-              }
-              .scan-tip {
-                font-size: 8pt;
-                color: #666;
-              }
-            </style>
-          </head>
-          <body>
-            ${qrCardsHtml}
-            <script>
-              window.onload = function() {
-                setTimeout(function() {
-                  window.print();
-                  window.close();
-                }, 600);
-              };
-            </script>
-          </body>
-        </html>
-      `);
-      printWindow.document.close();
+      const printHtml = `<!DOCTYPE html>
+<html lang="th">
+  <head>
+    <meta charset="utf-8" />
+    <title>พิมพ์ QR Code โต๊ะอาหาร - ${escHtml(restaurantName)}</title>
+    <style>
+      @page { margin: 10mm; }
+      * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+      body {
+        font-family: -apple-system, BlinkMacSystemFont, "Sarabun", "Noto Sans Thai", sans-serif;
+        margin: 0;
+        padding: 10px;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 12px;
+        background-color: #ffffff;
+      }
+      .qr-card {
+        border: 2px dashed #333;
+        border-radius: 8px;
+        padding: 8px;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: space-between;
+        text-align: center;
+        break-inside: avoid;
+        page-break-inside: avoid;
+      }
+      .store-name {
+        font-size: 10pt;
+        color: #555;
+        font-weight: bold;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        max-width: 100%;
+      }
+      .table-name {
+        font-size: 14pt;
+        font-weight: bold;
+        color: #000;
+        margin: 2px 0;
+      }
+      .qr-wrap {
+        position: relative;
+        width: 68%;
+        aspect-ratio: 1 / 1;
+        max-height: 58%;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+      .qr-img {
+        width: 100%;
+        height: 100%;
+        display: block;
+      }
+      .center-logo-box {
+        position: absolute;
+        width: 24%;
+        height: 24%;
+        background: #ffffff;
+        border-radius: 6px;
+        padding: 2px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+      .center-logo-img {
+        width: 100%;
+        height: 100%;
+        border-radius: 4px;
+        object-fit: cover;
+      }
+      .scan-tip {
+        font-size: 8pt;
+        color: #666;
+      }
+    </style>
+  </head>
+  <body>
+    ${qrCardsHtml}
+  </body>
+</html>`;
+
+      try {
+        // พิมพ์ผ่าน hidden iframe ในหน้าเดิม เพื่อหลีกเลี่ยง Pop-up Blocker บนทุกเครื่องและมือถือ
+        const oldFrame = document.getElementById('buddypos-qr-print-frame');
+        if (oldFrame && oldFrame.parentNode) {
+          oldFrame.parentNode.removeChild(oldFrame);
+        }
+
+        const iframe = document.createElement('iframe');
+        iframe.id = 'buddypos-qr-print-frame';
+        iframe.style.position = 'fixed';
+        iframe.style.right = '0';
+        iframe.style.bottom = '0';
+        iframe.style.width = '0';
+        iframe.style.height = '0';
+        iframe.style.border = '0';
+        iframe.style.visibility = 'hidden';
+        document.body.appendChild(iframe);
+
+        const iframeDoc = iframe.contentWindow?.document;
+        if (!iframeDoc) {
+          throw new Error('ไม่สามารถเตรียมหน้าพิมพ์ได้');
+        }
+
+        iframeDoc.open();
+        iframeDoc.write(printHtml);
+        iframeDoc.close();
+
+        const triggerPrint = () => {
+          try {
+            iframe.contentWindow?.focus();
+            iframe.contentWindow?.print();
+          } catch (printErr) {
+            console.warn('Iframe print error:', printErr);
+          }
+          setTimeout(() => {
+            if (iframe.parentNode) iframe.parentNode.removeChild(iframe);
+          }, 60000);
+        };
+
+        // รอให้รูปโลโก้ (ถ้ามี) โหลดเสร็จก่อนพิมพ์ หรือสูงสุด 1.5 วินาที
+        const imgs = Array.from(iframeDoc.querySelectorAll('img'));
+        if (imgs.length === 0) {
+          setTimeout(triggerPrint, 120);
+        } else {
+          let settled = false;
+          const finish = () => {
+            if (settled) return;
+            settled = true;
+            setTimeout(triggerPrint, 120);
+          };
+          let remaining = imgs.length;
+          const onImgDone = () => {
+            remaining -= 1;
+            if (remaining <= 0) finish();
+          };
+          imgs.forEach((img) => {
+            if (img.complete) {
+              onImgDone();
+            } else {
+              img.addEventListener('load', onImgDone, { once: true });
+              img.addEventListener('error', onImgDone, { once: true });
+            }
+          });
+          setTimeout(finish, 1500);
+        }
+
+        setPrintModalVisible(false);
+      } catch (err) {
+        console.error('Print QR Error:', err);
+        showAppAlert(
+          'ไม่สามารถเปิดหน้าพิมพ์ได้',
+          'เบราว์เซอร์เครื่องนี้ไม่รองรับการสั่งพิมพ์โดยตรง กรุณาลองเปิดผ่าน Chrome หรือ Safari ครับ',
+          { type: 'error' }
+        );
+      }
     } else {
       const lines = selectedTables.map((t) => `${t.table_number}: ${getTableUrl(t)}`);
       Share.share({
@@ -668,8 +842,85 @@ export default function TableManagementScreen({ store, onBack }) {
               <Icon name="add" size={16} color={colors.textSecondary} />
               <Text style={styles.addSingleBtnText}>เพิ่มเดี่ยว</Text>
             </TouchableOpacity>
+
+            {tables.length > 0 && (
+              <TouchableOpacity
+                style={[styles.multiSelectToggleBtn, selectMode && styles.multiSelectToggleBtnActive]}
+                onPress={handleToggleSelectMode}
+                activeOpacity={0.8}
+              >
+                <Icon
+                  name={selectMode ? 'close-circle-outline' : 'checkbox-outline'}
+                  size={16}
+                  color={selectMode ? '#FFFFFF' : colors.danger}
+                />
+                <Text
+                  style={[
+                    styles.multiSelectToggleText,
+                    selectMode && styles.multiSelectToggleTextActive,
+                  ]}
+                >
+                  {selectMode ? 'ออกจากโหมดเลือก' : 'เลือกหลายโต๊ะ'}
+                </Text>
+              </TouchableOpacity>
+            )}
           </View>
         </View>
+
+        {/* แถบจัดการเมื่อเปิดโหมดเลือกหลายโต๊ะ */}
+        {selectMode && tables.length > 0 && (
+          <View style={styles.bulkBar}>
+            <View style={styles.bulkBarLeft}>
+              <TouchableOpacity
+                style={styles.bulkSelectAllBtn}
+                onPress={handleToggleSelectAllDeletable}
+                activeOpacity={0.8}
+              >
+                <Icon
+                  name={isAllDeletableSelected ? 'checkbox' : 'square-outline'}
+                  size={19}
+                  color={isAllDeletableSelected ? colors.primary : colors.textSecondary}
+                />
+                <Text style={styles.bulkSelectAllText}>
+                  เลือกโต๊ะว่างทั้งหมด ({deletableTables.length})
+                </Text>
+              </TouchableOpacity>
+              <View style={styles.bulkCountPill}>
+                <Text style={styles.bulkCountPillText}>เลือกไว้ {bulkDeleteIds.length} โต๊ะ</Text>
+              </View>
+            </View>
+
+            <View style={styles.bulkBarRight}>
+              <TouchableOpacity
+                style={styles.bulkCancelBtn}
+                onPress={handleToggleSelectMode}
+                disabled={bulkDeleting}
+              >
+                <Text style={styles.bulkCancelText}>ยกเลิก</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[
+                  styles.bulkDeleteBtn,
+                  (bulkDeleteIds.length === 0 || bulkDeleting) && { opacity: 0.45 },
+                ]}
+                onPress={handleBulkDeleteTables}
+                disabled={bulkDeleteIds.length === 0 || bulkDeleting}
+                activeOpacity={0.85}
+              >
+                {bulkDeleting ? (
+                  <ActivityIndicator size="small" color="#FFFFFF" />
+                ) : (
+                  <>
+                    <Icon name="trash-outline" size={15} color="#FFFFFF" />
+                    <Text style={styles.bulkDeleteText}>
+                      ลบที่เลือก ({bulkDeleteIds.length})
+                    </Text>
+                  </>
+                )}
+              </TouchableOpacity>
+            </View>
+          </View>
+        )}
 
         {loading ? (
           <ActivityIndicator color={colors.primary} style={{ marginVertical: 30 }} />
@@ -686,53 +937,99 @@ export default function TableManagementScreen({ store, onBack }) {
           </View>
         ) : (
           <View style={styles.gridContainer}>
-            {tables.map((item) => (
-              <View key={item.id} style={styles.tableCard}>
-                <View style={styles.tableCardHeader}>
-                  <Text style={styles.tableName}>{item.table_number}</Text>
-                  <View
-                    style={[
-                      styles.statusBadge,
-                      { backgroundColor: item.status === 'occupied' ? colors.dangerSoft : colors.successSoft },
-                    ]}
-                  >
-                    <Text
+            {tables.map((item) => {
+              const isSelectedForDelete = bulkDeleteIds.includes(item.id);
+              const isOccupied = item.status === 'occupied';
+              const CardWrapper = selectMode ? TouchableOpacity : View;
+              return (
+                <CardWrapper
+                  key={item.id}
+                  style={[
+                    styles.tableCard,
+                    selectMode && isSelectedForDelete && styles.tableCardSelectedDelete,
+                    selectMode && isOccupied && styles.tableCardOccupiedDisabled,
+                  ]}
+                  {...(selectMode
+                    ? { onPress: () => handleToggleBulkSelect(item), activeOpacity: 0.8 }
+                    : {})}
+                >
+                  <View style={styles.tableCardHeader}>
+                    {selectMode && (
+                      <View style={{ marginRight: 10, justifyContent: 'center' }}>
+                        <Icon
+                          name={
+                            isOccupied
+                              ? 'lock-closed-outline'
+                              : isSelectedForDelete
+                              ? 'checkbox'
+                              : 'square-outline'
+                          }
+                          size={22}
+                          color={
+                            isOccupied
+                              ? colors.textFaint
+                              : isSelectedForDelete
+                              ? colors.danger
+                              : colors.textSecondary
+                          }
+                        />
+                      </View>
+                    )}
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.tableName}>{item.table_number}</Text>
+                      <Text style={{ fontSize: 11, color: colors.textMuted, marginTop: 2 }}>
+                        {item.capacity || 4} ที่นั่ง
+                        {selectMode && isOccupied ? ' • มีลูกค้า (ลบไม่ได้)' : ''}
+                      </Text>
+                    </View>
+                    <View
                       style={[
-                        styles.statusText,
-                        { color: item.status === 'occupied' ? colors.danger : colors.primary },
+                        styles.statusBadge,
+                        { backgroundColor: isOccupied ? colors.dangerSoft : colors.successSoft },
                       ]}
                     >
-                      {item.status === 'occupied' ? 'มีลูกค้า' : 'ว่าง'}
-                    </Text>
+                      <Text
+                        style={[
+                          styles.statusText,
+                          { color: isOccupied ? colors.danger : colors.primary },
+                        ]}
+                      >
+                        {isOccupied ? 'มีลูกค้า' : 'ว่าง'}
+                      </Text>
+                    </View>
                   </View>
-                </View>
 
-                {/* ปุ่มเปิดดู QR Code ประจำโต๊ะ */}
-                <TouchableOpacity
-                  style={styles.qrBtn}
-                  onPress={() => openQrModal(item)}
-                  activeOpacity={0.7}
-                >
-                  <Icon name="qr-code-outline" size={15} color={colors.textSecondary} />
-                  <Text style={styles.qrBtnText}>ดู QR Code / ลิงก์</Text>
-                </TouchableOpacity>
+                  {!selectMode && (
+                    <>
+                      {/* ปุ่มเปิดดู QR Code ประจำโต๊ะ */}
+                      <TouchableOpacity
+                        style={styles.qrBtn}
+                        onPress={() => openQrModal(item)}
+                        activeOpacity={0.7}
+                      >
+                        <Icon name="qr-code-outline" size={15} color={colors.textSecondary} />
+                        <Text style={styles.qrBtnText}>ดู QR Code / ลิงก์</Text>
+                      </TouchableOpacity>
 
-                <View style={styles.cardActions}>
-                  <TouchableOpacity style={styles.actionBtnEdit} onPress={() => openSingleModal(item)}>
-                    <Icon name="create-outline" size={14} color={colors.info} />
-                    <Text style={styles.actionBtnEditText}>แก้ไข</Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity style={styles.actionBtnPrint} onPress={() => openPrintModal(item)}>
-                    <Icon name="print-outline" size={14} color={colors.primary} />
-                    <Text style={styles.actionBtnPrintText}>พิมพ์</Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity style={styles.actionBtnDelete} onPress={() => handleDeleteTable(item)}>
-                    <Icon name="trash-outline" size={14} color={colors.danger} />
-                    <Text style={styles.actionBtnDeleteText}>ลบ</Text>
-                  </TouchableOpacity>
-                </View>
-              </View>
-            ))}
+                      <View style={styles.cardActions}>
+                        <TouchableOpacity style={styles.actionBtnEdit} onPress={() => openSingleModal(item)}>
+                          <Icon name="create-outline" size={14} color={colors.info} />
+                          <Text style={styles.actionBtnEditText}>แก้ไข</Text>
+                        </TouchableOpacity>
+                        <TouchableOpacity style={styles.actionBtnPrint} onPress={() => openPrintModal(item)}>
+                          <Icon name="print-outline" size={14} color={colors.primary} />
+                          <Text style={styles.actionBtnPrintText}>พิมพ์</Text>
+                        </TouchableOpacity>
+                        <TouchableOpacity style={styles.actionBtnDelete} onPress={() => handleDeleteTable(item)}>
+                          <Icon name="trash-outline" size={14} color={colors.danger} />
+                          <Text style={styles.actionBtnDeleteText}>ลบ</Text>
+                        </TouchableOpacity>
+                      </View>
+                    </>
+                  )}
+                </CardWrapper>
+              );
+            })}
           </View>
         )}
       </ScrollView>
@@ -834,27 +1131,29 @@ export default function TableManagementScreen({ store, onBack }) {
             <Text style={styles.inputLabel}>กำหนดขนาดภาพพิมพ์ (หน่วย: ซม. / cm)</Text>
             <View style={styles.dimensionRow}>
               <View style={styles.dimensionInputContainer}>
-                <Text style={styles.dimensionUnitLabel}>กว้าง (Width):</Text>
+                <Text style={styles.dimensionUnitLabel}>กว้าง</Text>
                 <TextInput
                   style={styles.dimensionInput}
                   keyboardType="numeric"
                   value={printWidthCm}
                   onChangeText={setPrintWidthCm}
                   placeholder="5"
+                  placeholderTextColor={colors.textFaint}
                 />
                 <Text style={styles.unitText}>cm</Text>
               </View>
 
-              <Text style={{ alignSelf: 'center', fontWeight: '700', color: colors.textMuted }}>×</Text>
+              <Text style={styles.dimensionMultiply}>×</Text>
 
               <View style={styles.dimensionInputContainer}>
-                <Text style={styles.dimensionUnitLabel}>สูง (Height):</Text>
+                <Text style={styles.dimensionUnitLabel}>สูง</Text>
                 <TextInput
                   style={styles.dimensionInput}
                   keyboardType="numeric"
                   value={printHeightCm}
                   onChangeText={setPrintHeightCm}
                   placeholder="5"
+                  placeholderTextColor={colors.textFaint}
                 />
                 <Text style={styles.unitText}>cm</Text>
               </View>
@@ -1011,6 +1310,17 @@ export default function TableManagementScreen({ store, onBack }) {
               placeholderTextColor={colors.textFaint}
               value={tableNumber}
               onChangeText={setTableNumber}
+            />
+
+            <Text style={[styles.inputLabel, { marginTop: 12 }]}>จำนวนที่นั่ง (คน)</Text>
+            <TextInput
+              style={styles.input}
+              placeholder="เช่น 2, 4, 6"
+              placeholderTextColor={colors.textFaint}
+              keyboardType="numeric"
+              maxLength={3}
+              value={tableCapacity}
+              onChangeText={(txt) => setTableCapacity(txt.replace(/[^0-9]/g, ''))}
             />
 
             <View style={styles.modalButtons}>
@@ -1286,6 +1596,7 @@ const styles = StyleSheet.create({
     fontSize: fontSize.md,
     color: colors.text,
     marginBottom: 14,
+    ...(Platform.OS === 'web' ? { outlineStyle: 'none' } : {}),
   },
   quickSelectContainer: { flexDirection: 'row', justifyContent: 'space-between', marginBottom: 14 },
   quickSelectBtn: { flex: 1, borderWidth: 1, borderColor: colors.borderStrong, borderRadius: radius.sm, paddingVertical: 8, alignItems: 'center', marginHorizontal: 2 },
@@ -1299,11 +1610,34 @@ const styles = StyleSheet.create({
   saveBtnText: { color: colors.textOnPrimary, fontWeight: '700' },
 
   // Print Modal Specific Styles
-  dimensionRow: { flexDirection: 'row', justifyContent: 'space-between', marginBottom: 8 },
-  dimensionInputContainer: { flex: 1, flexDirection: 'row', alignItems: 'center', backgroundColor: colors.surfaceMuted, borderRadius: radius.sm, paddingHorizontal: 8 },
-  dimensionUnitLabel: { fontSize: 11, color: colors.textSecondary, marginRight: 4 },
-  dimensionInput: { flex: 1, paddingVertical: 6, fontSize: fontSize.md, fontWeight: '700', textAlign: 'center', color: colors.text },
-  unitText: { fontSize: fontSize.sm, color: colors.textMuted, fontWeight: '700', marginLeft: 4 },
+  dimensionRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 10 },
+  dimensionInputContainer: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: colors.surfaceMuted,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: radius.sm,
+    paddingHorizontal: 10,
+    height: 40,
+    overflow: 'hidden',
+  },
+  dimensionMultiply: { fontSize: fontSize.md, fontWeight: '700', color: colors.textMuted, flexShrink: 0 },
+  dimensionUnitLabel: { fontSize: 12, fontWeight: '600', color: colors.textSecondary, marginRight: 4, flexShrink: 0 },
+  dimensionInput: {
+    flex: 1,
+    minWidth: 0,
+    width: '100%',
+    paddingVertical: 6,
+    fontSize: fontSize.md,
+    fontWeight: '700',
+    textAlign: 'center',
+    color: colors.text,
+    ...(Platform.OS === 'web' ? { outlineStyle: 'none' } : {}),
+  },
+  unitText: { fontSize: fontSize.sm, color: colors.textMuted, fontWeight: '700', marginLeft: 4, flexShrink: 0 },
   
   presetContainer: { flexDirection: 'row', gap: 6, marginBottom: 14 },
   presetBtn: { flex: 1, backgroundColor: colors.surfaceMuted, paddingVertical: 6, borderRadius: radius.sm, alignItems: 'center', borderWidth: 1, borderColor: colors.border },
@@ -1327,4 +1661,110 @@ const styles = StyleSheet.create({
     borderRadius: radius.sm,
   },
   printExecuteBtnText: { color: colors.textOnPrimary, fontWeight: '700', marginLeft: 6 },
+  multiSelectToggleBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: colors.dangerSoft,
+    borderWidth: 1,
+    borderColor: '#FECACA',
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    borderRadius: radius.sm,
+  },
+  multiSelectToggleBtnActive: {
+    backgroundColor: '#0F172A',
+    borderColor: '#0F172A',
+  },
+  multiSelectToggleText: {
+    fontSize: fontSize.sm,
+    fontWeight: '700',
+    color: colors.danger,
+  },
+  multiSelectToggleTextActive: {
+    color: '#FFFFFF',
+  },
+  bulkBar: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    backgroundColor: '#FEF2F2',
+    borderWidth: 1,
+    borderColor: '#FECACA',
+    borderRadius: radius.md,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    marginBottom: 14,
+  },
+  bulkBarLeft: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: 10,
+  },
+  bulkSelectAllBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  bulkSelectAllText: {
+    fontSize: 13.5,
+    fontWeight: '700',
+    color: colors.text,
+  },
+  bulkCountPill: {
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#FECACA',
+    borderRadius: radius.pill,
+    paddingHorizontal: 10,
+    paddingVertical: 3,
+  },
+  bulkCountPillText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: colors.danger,
+  },
+  bulkBarRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  bulkCancelBtn: {
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    borderRadius: radius.sm,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  bulkCancelText: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: colors.textSecondary,
+  },
+  bulkDeleteBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingVertical: 8,
+    paddingHorizontal: 14,
+    borderRadius: radius.sm,
+    backgroundColor: colors.danger,
+  },
+  bulkDeleteText: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#FFFFFF',
+  },
+  tableCardSelectedDelete: {
+    borderColor: colors.danger,
+    borderWidth: 2,
+    backgroundColor: '#FFF5F5',
+  },
+  tableCardOccupiedDisabled: {
+    opacity: 0.55,
+  },
 });

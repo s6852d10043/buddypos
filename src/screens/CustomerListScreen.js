@@ -10,31 +10,22 @@ import {
   SafeAreaView,
   StatusBar,
   ActivityIndicator,
-  Alert,
   Platform,
-  Modal,
 } from 'react-native';
 import { supabase } from '../lib/supabase';
 import Icon from '../theme/Icon';
 import { colors, spacing, radius, fontSize, shadow } from '../theme';
+import { showAppAlert } from '../components/AppDialogHost';
 
 export default function CustomerListScreen({ store, onBack }) {
   const restaurantId = store?.restaurantId || store?.id;
   const storeName = store?.restaurantName || store?.name || 'ร้านค้าของคุณ';
 
   const isMountedRef = useRef(true);
-  const isSubmittingRef = useRef(false);
 
   const [loading, setLoading] = useState(true);
   const [customers, setCustomers] = useState([]);
   const [searchQuery, setSearchQuery] = useState('');
-
-  // Modal เพิ่ม/แก้ไขชื่อสมาชิก
-  const [modalVisible, setModalVisible] = useState(false);
-  const [editingCustomer, setEditingCustomer] = useState(null);
-  const [phoneInput, setPhoneInput] = useState('');
-  const [nameInput, setNameInput] = useState('');
-  const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -47,11 +38,7 @@ export default function CustomerListScreen({ store, onBack }) {
   }, [restaurantId]);
 
   const showNotice = (title, msg) => {
-    if (Platform.OS === 'web') {
-      alert(`${title}\n\n${msg}`);
-    } else {
-      Alert.alert(title, msg);
-    }
+    showAppAlert(title, msg);
   };
 
   const formatPhone = (raw) => {
@@ -96,16 +83,22 @@ export default function CustomerListScreen({ store, onBack }) {
         storeStatsMap[cid].storeVisits += 1;
       });
 
-      // 2. ดึงรายชื่อสมาชิกทั้งหมดจากตาราง customers (Global Members)
-      const { data: allMembers, error: memErr } = await supabase
-        .from('customers')
-        .select('*')
-        .order('last_visit_at', { ascending: false, nullsFirst: false });
+      // 2. ดึงเฉพาะรายชื่อสมาชิกที่เคยมาใช้บริการที่ร้านนี้ (ป้องกันข้อมูลส่วนบุคคลข้ามร้านตาม PDPA)
+      const visitedIds = Array.from(customerIds);
+      let storeMembers = [];
+      if (visitedIds.length > 0) {
+        const { data: fetchedMembers, error: memErr } = await supabase
+          .from('customers')
+          .select('*')
+          .in('id', visitedIds)
+          .order('last_visit_at', { ascending: false, nullsFirst: false });
 
-      if (memErr) throw memErr;
+        if (memErr) throw memErr;
+        storeMembers = fetchedMembers || [];
+      }
 
       if (isMountedRef.current) {
-        const merged = (allMembers || []).map((m) => {
+        const merged = storeMembers.map((m) => {
           const st = storeStatsMap[m.id] || {
             storeSpent: 0,
             storeVisits: 0,
@@ -171,77 +164,6 @@ export default function CustomerListScreen({ store, onBack }) {
     };
   }, [customers]);
 
-  const handleOpenAddModal = () => {
-    setEditingCustomer(null);
-    setPhoneInput('');
-    setNameInput('');
-    setModalVisible(true);
-  };
-
-  const handleOpenEditModal = (cust) => {
-    setEditingCustomer(cust);
-    setPhoneInput(cust.phone || '');
-    setNameInput(cust.name || '');
-    setModalVisible(true);
-  };
-
-  const handleSaveCustomer = async () => {
-    if (isSubmittingRef.current) return;
-
-    const cleanPhone = phoneInput.replace(/[^0-9]/g, '');
-    if (cleanPhone.length !== 10 || !cleanPhone.startsWith('0')) {
-      showNotice('ข้อมูลไม่ถูกต้อง', 'กรุณากรอกเบอร์โทรศัพท์มือถือ 10 หลัก (ขึ้นต้นด้วย 0)');
-      return;
-    }
-
-    const cleanName = nameInput.trim() || 'ลูกค้าสมาชิก';
-
-    try {
-      isSubmittingRef.current = true;
-      if (isMountedRef.current) setSaving(true);
-
-      if (editingCustomer) {
-        const { error } = await supabase
-          .from('customers')
-          .update({ name: cleanName, phone: cleanPhone })
-          .eq('id', editingCustomer.id);
-
-        if (error) throw error;
-      } else {
-        // ตรวจสอบว่ามีเบอร์นี้อยู่แล้วหรือไม่
-        const { data: existing } = await supabase
-          .from('customers')
-          .select('id, name, phone')
-          .eq('phone', cleanPhone)
-          .maybeSingle();
-
-        if (existing) {
-          showNotice('มีเบอร์นี้ในระบบแล้ว', `เบอร์ ${formatPhone(cleanPhone)} เป็นสมาชิกอยู่แล้วในชื่อ "${existing.name}"`);
-          return;
-        }
-
-        const { error } = await supabase
-          .from('customers')
-          .insert([{ phone: cleanPhone, name: cleanName }]);
-
-        if (error) throw error;
-      }
-
-      if (isMountedRef.current) {
-        setModalVisible(false);
-        showNotice('สำเร็จ', editingCustomer ? 'อัปเดตข้อมูลสมาชิกเรียบร้อยแล้ว' : 'ลงทะเบียนสมาชิกใหม่เรียบร้อยแล้ว');
-      }
-      await fetchStoreCustomers();
-    } catch (err) {
-      if (isMountedRef.current) {
-        showNotice('เกิดข้อผิดพลาด', err.message);
-      }
-    } finally {
-      isSubmittingRef.current = false;
-      if (isMountedRef.current) setSaving(false);
-    }
-  };
-
   return (
     <SafeAreaView style={styles.safeArea}>
       <StatusBar barStyle="dark-content" backgroundColor={colors.surface} />
@@ -253,22 +175,27 @@ export default function CustomerListScreen({ store, onBack }) {
           <Text style={styles.backBtnText}>กลับ Dashboard</Text>
         </TouchableOpacity>
         <Text style={styles.headerTitle} numberOfLines={1}>สมาชิกและประวัติลูกค้า</Text>
-        <TouchableOpacity style={styles.addBtnHeader} onPress={handleOpenAddModal} activeOpacity={0.7}>
-          <Icon name="person-add-outline" size={16} color={colors.textOnPrimary} />
-          <Text style={styles.addBtnHeaderText}>เพิ่มสมาชิก</Text>
+        <TouchableOpacity
+          style={styles.refreshBtnHeader}
+          onPress={fetchStoreCustomers}
+          disabled={loading}
+          activeOpacity={0.7}
+        >
+          <Icon name="refresh-outline" size={16} color={colors.primaryDark} />
+          <Text style={styles.refreshBtnHeaderText}>รีเฟรช</Text>
         </TouchableOpacity>
       </View>
 
       <ScrollView contentContainerStyle={styles.container}>
-        {/* Banner ข้อมูลระบบ Global Member */}
+        {/* Banner ข้อมูลระบบ Global Member (Read-Only) */}
         <View style={styles.bannerCard}>
           <View style={styles.bannerIconBox}>
             <Icon name="people-outline" size={24} color={colors.primary} />
           </View>
           <View style={{ flex: 1, marginLeft: spacing.md }}>
-            <Text style={styles.bannerTitle}>ระบบสมาชิกกลาง (Global Member) • {storeName}</Text>
+            <Text style={styles.bannerTitle}>รายชื่อสมาชิกลูกค้า • {storeName}</Text>
             <Text style={styles.bannerDesc}>
-              ลูกค้าใช้เบอร์โทรศัพท์เดียวสะสมประวัติการมาทานและยอดซื้อร่วมกันได้ทุกร้านในระบบ
+              รายชื่อสมาชิกจะปรากฏที่นี่อัตโนมัติเมื่อลูกค้าให้เบอร์โทรศัพท์สะสมประวัติตอนชำระเงินที่หน้าแคชเชียร์ (หน้านี้สำหรับดูประวัติและสถิติเท่านั้น)
             </Text>
           </View>
         </View>
@@ -316,9 +243,11 @@ export default function CustomerListScreen({ store, onBack }) {
         ) : filteredCustomers.length === 0 ? (
           <View style={styles.emptyBox}>
             <Icon name="people-circle-outline" size={48} color={colors.textFaint} />
-            <Text style={styles.emptyTitle}>ยังไม่มีรายการสมาชิกที่ตรงกับการค้นหา</Text>
+            <Text style={styles.emptyTitle}>
+              {searchQuery.trim() ? 'ไม่พบรายชื่อสมาชิกที่ค้นหา' : 'ยังไม่มีรายชื่อสมาชิกของร้านนี้'}
+            </Text>
             <Text style={styles.emptyDesc}>
-              คุณสามารถกดปุ่ม "เพิ่มสมาชิก" ด้านบน หรือสมัครให้ลูกค้าตอนเช็กบิลที่หน้าแคชเชียร์ได้ทันที
+              รายชื่อสมาชิกจะปรากฏที่นี่อัตโนมัติเมื่อลูกค้าให้เบอร์โทรศัพท์สะสมประวัติตอนชำระเงินที่หน้าแคชเชียร์
             </Text>
           </View>
         ) : (
@@ -342,27 +271,20 @@ export default function CustomerListScreen({ store, onBack }) {
                     <Text style={styles.customerPhone}>{formatPhone(cust.phone)}</Text>
                   </View>
                 </View>
-
-                <TouchableOpacity
-                  style={styles.editIconBtn}
-                  onPress={() => handleOpenEditModal(cust)}
-                >
-                  <Icon name="create-outline" size={18} color={colors.textSecondary} />
-                </TouchableOpacity>
               </View>
 
               <View style={styles.statsSplitBox}>
                 <View style={styles.statsCol}>
                   <Text style={styles.statsColTitle}>ประวัติเฉพาะที่ร้านนี้</Text>
                   <Text style={styles.statsColHighlight}>
-                    ฿{Number(cust.storeSpent || 0).toFixed(2)} ({cust.storeVisits || 0} ครั้ง)
+                    ฿{Math.round(Number(cust.storeSpent || 0)).toLocaleString()} ({cust.storeVisits || 0} ครั้ง)
                   </Text>
                 </View>
                 <View style={styles.statsColDivider} />
                 <View style={styles.statsCol}>
                   <Text style={styles.statsColTitle}>ประวัติรวมทุกร้าน (Global)</Text>
                   <Text style={styles.statsColSecondary}>
-                    ฿{Number(cust.total_spent || 0).toFixed(2)} ({cust.visit_count || 0} ครั้ง)
+                    ฿{Math.round(Number(cust.total_spent || 0)).toLocaleString()} ({cust.visit_count || 0} ครั้ง)
                   </Text>
                 </View>
               </View>
@@ -376,61 +298,6 @@ export default function CustomerListScreen({ store, onBack }) {
           ))
         )}
       </ScrollView>
-
-      {/* Modal เพิ่ม/แก้ไขสมาชิก */}
-      <Modal visible={modalVisible} transparent animationType="fade">
-        <View style={styles.modalOverlay}>
-          <View style={styles.modalCard}>
-            <Text style={styles.modalTitle}>
-              {editingCustomer ? 'แก้ไขข้อมูลสมาชิก' : 'ลงทะเบียนสมาชิกใหม่ (Global Member)'}
-            </Text>
-            <Text style={styles.modalSubtitle}>
-              ใช้เบอร์โทรศัพท์ 10 หลักเพื่อบันทึกประวัติยอดซื้อและจำนวนครั้งที่มาใช้บริการ
-            </Text>
-
-            <Text style={styles.inputLabel}>เบอร์โทรศัพท์ (10 หลัก):</Text>
-            <TextInput
-              style={styles.textInput}
-              placeholder="เช่น 0812345678"
-              placeholderTextColor={colors.textFaint}
-              keyboardType="numeric"
-              maxLength={10}
-              value={phoneInput}
-              onChangeText={setPhoneInput}
-            />
-
-            <Text style={styles.inputLabel}>ชื่อลูกค้า:</Text>
-            <TextInput
-              style={styles.textInput}
-              placeholder="เช่น คุณสมชาย"
-              placeholderTextColor={colors.textFaint}
-              value={nameInput}
-              onChangeText={setNameInput}
-            />
-
-            <View style={styles.modalActionRow}>
-              <TouchableOpacity
-                style={styles.modalCancelBtn}
-                onPress={() => setModalVisible(false)}
-              >
-                <Text style={styles.modalCancelBtnText}>ยกเลิก</Text>
-              </TouchableOpacity>
-
-              <TouchableOpacity
-                style={styles.modalSaveBtn}
-                disabled={saving}
-                onPress={handleSaveCustomer}
-              >
-                {saving ? (
-                  <ActivityIndicator color={colors.textOnPrimary} />
-                ) : (
-                  <Text style={styles.modalSaveBtnText}>บันทึกข้อมูล</Text>
-                )}
-              </TouchableOpacity>
-            </View>
-          </View>
-        </View>
-      </Modal>
     </SafeAreaView>
   );
 }
@@ -467,16 +334,18 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: colors.text,
   },
-  addBtnHeader: {
+  refreshBtnHeader: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: colors.primary,
+    backgroundColor: colors.primarySoft,
     paddingVertical: 6,
     paddingHorizontal: 10,
     borderRadius: radius.sm,
+    borderWidth: 1,
+    borderColor: colors.primaryBorder,
   },
-  addBtnHeaderText: {
-    color: colors.textOnPrimary,
+  refreshBtnHeaderText: {
+    color: colors.primaryDark,
     fontSize: fontSize.xs,
     fontWeight: '700',
     marginLeft: 4,
@@ -554,9 +423,11 @@ const styles = StyleSheet.create({
   },
   searchInput: {
     flex: 1,
+    minWidth: 0,
     fontSize: fontSize.sm,
     color: colors.text,
     marginLeft: spacing.sm,
+    ...(Platform.OS === 'web' ? { outlineStyle: 'none' } : {}),
   },
   centerBox: {
     paddingVertical: 40,
@@ -724,6 +595,7 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
     fontSize: fontSize.sm,
     color: colors.text,
+    ...(Platform.OS === 'web' ? { outlineStyle: 'none' } : {}),
   },
   modalActionRow: {
     flexDirection: 'row',

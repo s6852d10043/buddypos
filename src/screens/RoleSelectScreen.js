@@ -25,10 +25,10 @@ export default function RoleSelectScreen({
             />
           </View>
           <Text style={styles.appTitle}>BuddyPOS</Text>
-          <Text style={styles.appSub}>ระบบจัดการร้านอาหารอัจฉริยะ</Text>
+          <Text style={styles.appSub}>ระบบจัดการร้านอาหารและรับออเดอร์</Text>
         </View>
 
-        {/* ส่วนการ์ดเลือกบทบาท (แยกสิทธิ์ชัดเจนตามโครงสร้าง 5 บทบาท) */}
+        {/* ส่วนการ์ดเลือกบทบาท (แยกเฉพาะ เจ้าของร้าน และ พนักงาน — บทบาทแคชเชียร์/ครัวกำหนดโดยเจ้าของร้าน) */}
         <View style={styles.cardsContainer}>
           {/* การ์ดเจ้าของร้าน */}
           <TouchableOpacity
@@ -40,33 +40,22 @@ export default function RoleSelectScreen({
               <Icon name="storefront-outline" size={28} color={colors.primary} />
             </View>
             <Text style={styles.cardTitle}>เจ้าของร้าน (Owner)</Text>
-            <Text style={styles.cardSub}>จัดการร้าน เมนูอาหาร และดูรายงานการเงิน</Text>
+            <Text style={styles.cardSub}>จัดการร้าน เมนูอาหาร พนักงาน และดูรายงานการเงิน</Text>
           </TouchableOpacity>
 
-          {/* การ์ดพนักงานขาย / แคชเชียร์ */}
+          {/* การ์ดพนักงาน (รวมแคชเชียร์และห้องครัว — เจ้าของร้านเป็นผู้กำหนดสิทธิ์) */}
           <TouchableOpacity
             style={styles.card}
-            onPress={onSelectCashier || onSelectStaff}
+            onPress={onSelectStaff || onSelectCashier || onSelectKitchen}
             activeOpacity={0.85}
           >
             <View style={[styles.iconCircle, { backgroundColor: colors.infoSoft }]}>
-              <Icon name="cash-outline" size={28} color={colors.info} />
+              <Icon name="people-outline" size={28} color={colors.info} />
             </View>
-            <Text style={styles.cardTitle}>พนักงานขาย / แคชเชียร์ (Cashier)</Text>
-            <Text style={styles.cardSub}>รับออเดอร์ เสิร์ฟอาหาร คิดเงิน และจัดการผังโต๊ะ</Text>
-          </TouchableOpacity>
-
-          {/* การ์ดพนักงานครัว */}
-          <TouchableOpacity
-            style={styles.card}
-            onPress={onSelectKitchen || onSelectStaff}
-            activeOpacity={0.85}
-          >
-            <View style={[styles.iconCircle, { backgroundColor: colors.warningSoft }]}>
-              <Icon name="flame-outline" size={28} color={colors.warning} />
-            </View>
-            <Text style={styles.cardTitle}>พนักงานครัว (Kitchen Staff)</Text>
-            <Text style={styles.cardSub}>รับออเดอร์เข้าครัว อัปเดตสถานะกำลังปรุงและพร้อมเสิร์ฟ</Text>
+            <Text style={styles.cardTitle}>พนักงาน (Staff)</Text>
+            <Text style={styles.cardSub}>
+              เข้าสู่ระบบด้วยรหัสร้านและบัญชีพนักงาน (แคชเชียร์ / ห้องครัว)
+            </Text>
           </TouchableOpacity>
         </View>
       </View>

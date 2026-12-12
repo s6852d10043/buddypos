@@ -17,6 +17,7 @@ import {
 import { supabase } from '../lib/supabase';
 import Icon from '../theme/Icon';
 import { colors, spacing, radius, fontSize, shadow } from '../theme';
+import { showAppAlert } from '../components/AppDialogHost';
 
 const COMMON_BANKS = [
   'กสิกรไทย (KBANK)',
@@ -63,11 +64,7 @@ export default function PaymentSettingsScreen({ store, onBack }) {
   }, [restaurantId]);
 
   const showNotice = (title, msg) => {
-    if (Platform.OS === 'web') {
-      alert(`${title}\n\n${msg}`);
-    } else {
-      Alert.alert(title, msg);
-    }
+    showAppAlert(title, msg);
   };
 
   const loadSettings = async () => {
@@ -174,7 +171,7 @@ export default function PaymentSettingsScreen({ store, onBack }) {
       if (error) throw error;
 
       if (isMountedRef.current) {
-        showNotice('สำเร็จ', 'บันทึกการตั้งค่าการรับเงินเรียบร้อยแล้ว');
+        showNotice('สำเร็จ', 'บันทึกการตั้งค่าพร้อมเพย์ & ภาษีเรียบร้อยแล้ว');
       }
     } catch (err) {
       if (isMountedRef.current) {
@@ -207,7 +204,7 @@ export default function PaymentSettingsScreen({ store, onBack }) {
             <Icon name="chevron-back" size={18} color={colors.primary} />
             <Text style={styles.backBtnText}>ย้อนกลับ</Text>
           </TouchableOpacity>
-          <Text style={styles.headerTitle}>ตั้งค่าการรับเงิน</Text>
+          <Text style={styles.headerTitle}>ตั้งค่าพร้อมเพย์ & ภาษี</Text>
           <View style={{ width: 60 }} />
         </View>
         <View style={styles.loadingContainer}>
@@ -231,7 +228,7 @@ export default function PaymentSettingsScreen({ store, onBack }) {
             <Icon name="chevron-back" size={18} color={colors.primary} />
             <Text style={styles.backBtnText}>กลับ Dashboard</Text>
           </TouchableOpacity>
-          <Text style={styles.headerTitle} numberOfLines={1}>ตั้งค่าการรับเงิน</Text>
+          <Text style={styles.headerTitle} numberOfLines={1}>ตั้งค่าพร้อมเพย์ & ภาษี</Text>
           <View style={{ width: 80 }} />
         </View>
 
@@ -399,7 +396,7 @@ export default function PaymentSettingsScreen({ store, onBack }) {
             </Text>
 
             <View style={styles.taxRow}>
-              <View style={{ flex: 1, marginRight: spacing.md }}>
+              <View style={{ flex: 1, minWidth: 0, marginRight: spacing.md }}>
                 <Text style={styles.inputLabel}>ภาษีมูลค่าเพิ่ม (VAT %):</Text>
                 <TextInput
                   style={styles.textInput}
@@ -411,7 +408,7 @@ export default function PaymentSettingsScreen({ store, onBack }) {
                 />
               </View>
 
-              <View style={{ flex: 1 }}>
+              <View style={{ flex: 1, minWidth: 0 }}>
                 <Text style={styles.inputLabel}>ค่าบริการ (Service Charge %):</Text>
                 <TextInput
                   style={styles.textInput}
@@ -575,6 +572,7 @@ const styles = StyleSheet.create({
     marginBottom: spacing.xs,
   },
   textInput: {
+    minWidth: 0,
     backgroundColor: colors.background,
     borderWidth: 1,
     borderColor: colors.border,
@@ -583,6 +581,7 @@ const styles = StyleSheet.create({
     paddingVertical: spacing.sm,
     fontSize: fontSize.sm,
     color: colors.text,
+    ...(Platform.OS === 'web' ? { outlineStyle: 'none' } : {}),
   },
   typeSelectorRow: {
     flexDirection: 'row',

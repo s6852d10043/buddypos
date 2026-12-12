@@ -8,18 +8,41 @@ import {
   SafeAreaView,
   StatusBar,
   ScrollView,
+  useWindowDimensions,
 } from 'react-native';
+import { supabase } from '../lib/supabase';
 import TableManagementScreen from './TableManagementScreen';
 import MenuManagementScreen from './MenuManagementScreen';
 import StaffQrScreen from './StaffQrScreen'; // 1. Import หน้า QR พนักงานเข้ามาใช้งาน
 import SalesReportScreen from './SalesReportScreen'; // 2. Import หน้ารายงานยอดขาย
 import PaymentSettingsScreen from './PaymentSettingsScreen'; // 3. Import หน้าตั้งค่าการรับเงิน
 import CustomerListScreen from './CustomerListScreen'; // 4. Import หน้าจัดการสมาชิกและประวัติลูกค้า
+import EditStoreScreen from './EditStoreScreen'; // 5. Import หน้าแก้ไขข้อมูลร้านค้า
+import OwnerAccountDrawer, { OwnerAccountButton } from '../components/OwnerAccountDrawer';
 import Icon from '../theme/Icon';
 import { colors, spacing, radius, fontSize, shadow } from '../theme';
 
-export default function StoreDashboard({ store, session, onBack, initialView = 'dashboard', onViewChange }) {
+export default function StoreDashboard({
+  store,
+  session,
+  onBack,
+  onLogout,
+  initialView = 'dashboard',
+  onViewChange,
+  onStoreUpdated,
+}) {
+  const { width } = useWindowDimensions();
+  const isNarrow = width < 440;
   const [currentView, setCurrentViewState] = useState(initialView || 'dashboard');
+  const [accountDrawerVisible, setAccountDrawerVisible] = useState(false);
+
+  const handleLogout = async () => {
+    if (onLogout) {
+      await onLogout();
+    } else {
+      await supabase.auth.signOut();
+    }
+  };
 
   const setCurrentView = (view) => {
     setCurrentViewState(view);
@@ -89,6 +112,20 @@ export default function StoreDashboard({ store, session, onBack, initialView = '
     );
   }
 
+  // แสดงหน้าแก้ไขข้อมูลร้านค้า เมื่อแตะที่ Banner ข้อมูลร้านด้านบน
+  if (currentView === 'edit_store') {
+    return (
+      <EditStoreScreen
+        store={store}
+        onBack={() => setCurrentView('dashboard')}
+        onStoreUpdated={(updatedStore) => {
+          if (onStoreUpdated) onStoreUpdated(updatedStore);
+          setCurrentView('dashboard');
+        }}
+      />
+    );
+  }
+
   return (
     <SafeAreaView style={styles.safeArea}>
       <StatusBar barStyle="dark-content" backgroundColor={colors.surface} />
@@ -97,22 +134,36 @@ export default function StoreDashboard({ store, session, onBack, initialView = '
       <View style={styles.header}>
         <TouchableOpacity style={styles.backBtn} onPress={onBack} activeOpacity={0.7}>
           <Icon name="chevron-back" size={18} color={colors.primary} />
-          <Text style={styles.backBtnText}>กลับหน้าเลือกร้าน</Text>
+          <Text style={styles.backBtnText}>
+            {isNarrow ? 'กลับ' : 'กลับหน้าเลือกร้าน'}
+          </Text>
         </TouchableOpacity>
         <Text style={styles.headerTitle} numberOfLines={1}>{restaurantName}</Text>
-        <View style={{ width: 80 }} />
+        <OwnerAccountButton compact onPress={() => setAccountDrawerVisible(true)} />
       </View>
 
       <ScrollView contentContainerStyle={styles.container}>
-        {/* Banner ข้อมูลร้าน */}
-        <View style={styles.storeCard}>
-          <View style={styles.storeBadgeRow}>
-            <Icon name="storefront-outline" size={14} color={colors.primaryBorder} />
-            <Text style={styles.storeBadge}>โหมดจัดการร้านค้า</Text>
+        {/* Banner ข้อมูลร้าน (แตะเพื่อเข้าหน้าแก้ไขข้อมูลร้านค้า) */}
+        <TouchableOpacity
+          style={styles.storeCard}
+          activeOpacity={0.88}
+          onPress={() => setCurrentView('edit_store')}
+        >
+          <View style={styles.storeCardRow}>
+            <View style={{ flex: 1 }}>
+              <View style={styles.storeBadgeRow}>
+                <Icon name="storefront-outline" size={14} color={colors.primaryBorder} />
+                <Text style={styles.storeBadge}>โหมดจัดการร้านค้า</Text>
+              </View>
+              <Text style={styles.storeTitle}>{restaurantName}</Text>
+              <Text style={styles.storeSubtext}>ID ร้านค้า: {restaurantId}</Text>
+            </View>
+            <View style={styles.editStorePill}>
+              <Icon name="create-outline" size={15} color="#FFFFFF" />
+              <Text style={styles.editStorePillText}>แก้ไขร้าน</Text>
+            </View>
           </View>
-          <Text style={styles.storeTitle}>{restaurantName}</Text>
-          <Text style={styles.storeSubtext}>ID ร้านค้า: {restaurantId}</Text>
-        </View>
+        </TouchableOpacity>
 
         {/* เมนูจัดการระบบต่าง ๆ */}
         <Text style={styles.sectionTitle}>เมนูการจัดการ</Text>
@@ -148,10 +199,10 @@ export default function StoreDashboard({ store, session, onBack, initialView = '
             onPress={() => setCurrentView('staff_qr')}
           >
             <View style={styles.menuIconWrap}>
-              <Icon name="qr-code-outline" size={24} color={colors.primary} />
+              <Icon name="people-circle-outline" size={24} color={colors.primary} />
             </View>
-            <Text style={styles.menuTitle}>QR พนักงาน</Text>
-            <Text style={styles.menuDesc}>ออก QR สแกนสำหรับพนักงาน</Text>
+            <Text style={styles.menuTitle}>พนักงาน & รหัสเข้างาน</Text>
+            <Text style={styles.menuDesc}>รหัสร้าน และบัญชีพนักงาน</Text>
           </TouchableOpacity>
 
           {/* ปุ่มเปิดรายงานยอดขาย */}
@@ -163,8 +214,8 @@ export default function StoreDashboard({ store, session, onBack, initialView = '
             <View style={styles.menuIconWrap}>
               <Icon name="bar-chart-outline" size={24} color={colors.primary} />
             </View>
-            <Text style={styles.menuTitle}>รายงานยอดขาย</Text>
-            <Text style={styles.menuDesc}>ดูสถิติและสรุปยอดขาย</Text>
+            <Text style={styles.menuTitle}>รายงานยอดขาย & บิล</Text>
+            <Text style={styles.menuDesc}>ดูสถิติ ยอดขาย และประวัติบิลย้อนหลัง</Text>
           </TouchableOpacity>
 
           {/* ปุ่มเปิดตั้งค่าการรับเงิน */}
@@ -176,7 +227,7 @@ export default function StoreDashboard({ store, session, onBack, initialView = '
             <View style={styles.menuIconWrap}>
               <Icon name="card-outline" size={24} color={colors.primary} />
             </View>
-            <Text style={styles.menuTitle}>ตั้งค่าการรับเงิน</Text>
+            <Text style={styles.menuTitle}>ตั้งค่าพร้อมเพย์ & ภาษี</Text>
             <Text style={styles.menuDesc}>พร้อมเพย์ บัญชีธนาคาร และภาษี</Text>
           </TouchableOpacity>
 
@@ -195,6 +246,13 @@ export default function StoreDashboard({ store, session, onBack, initialView = '
         </View>
 
       </ScrollView>
+
+      <OwnerAccountDrawer
+        visible={accountDrawerVisible}
+        onClose={() => setAccountDrawerVisible(false)}
+        session={session}
+        onLogout={handleLogout}
+      />
     </SafeAreaView>
   );
 }
@@ -221,7 +279,14 @@ const styles = StyleSheet.create({
     borderRadius: radius.sm,
   },
   backBtnText: { color: colors.primary, fontWeight: '600', fontSize: fontSize.md, marginLeft: 2 },
-  headerTitle: { fontSize: fontSize.lg, fontWeight: '700', color: colors.text, maxWidth: '50%' },
+  headerTitle: {
+    flex: 1,
+    textAlign: 'center',
+    marginHorizontal: 8,
+    fontSize: fontSize.lg,
+    fontWeight: '700',
+    color: colors.text,
+  },
   container: { padding: spacing.xl },
   storeCard: {
     backgroundColor: colors.primary,
@@ -231,6 +296,28 @@ const styles = StyleSheet.create({
     ...shadow.raised,
   },
   storeBadgeRow: { flexDirection: 'row', alignItems: 'center', marginBottom: 6 },
+  storeCardRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+  },
+  editStorePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: 'rgba(255, 255, 255, 0.2)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.35)',
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 999,
+  },
+  editStorePillText: {
+    color: '#FFFFFF',
+    fontSize: 12.5,
+    fontWeight: '700',
+  },
   storeBadge: { color: colors.primaryBorder, fontSize: fontSize.sm, fontWeight: '600', marginLeft: 6 },
   storeTitle: { color: colors.textOnPrimary, fontSize: fontSize.xl + 2, fontWeight: '700', marginBottom: 4 },
   storeSubtext: { color: colors.successSoft, fontSize: fontSize.sm },

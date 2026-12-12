@@ -7,66 +7,162 @@ import {
   TouchableOpacity,
   StatusBar,
   ScrollView,
-  TextInput,
   ActivityIndicator,
-  Alert,
   Platform,
   Image,
+  Modal,
+  Linking,
 } from 'react-native';
-import { CameraView, Camera } from 'expo-camera';
-import * as ImagePicker from 'expo-image-picker';
-import * as Clipboard from 'expo-clipboard';
-import jsQR from 'jsqr';
+import QRCode from 'react-native-qrcode-svg';
 import { supabase } from '../lib/supabase';
 import Icon from '../theme/Icon';
 import { colors, spacing, radius, fontSize, shadow } from '../theme';
+import { showAppAlert } from '../components/AppDialogHost';
+import FloatingInput from '../components/FloatingInput';
+
+const LINE_OA_ID = process.env.EXPO_PUBLIC_LINE_OA_ID || '@866xwulm';
+const LINE_OA_URL = `https://line.me/R/ti/p/${LINE_OA_ID}`;
 
 export default function StaffLoginScreen({ onBack, onStaffLogin, staffRole = 'cashier' }) {
-  // โหมดการเข้าใช้งาน: 'scan' | 'image' | 'link'
-  const [activeTab, setActiveTab] = useState('scan');
-
-  // State สำหรับการสแกนกล้อง
-  const [hasCameraPermission, setHasCameraPermission] = useState(null);
-  const [facing, setFacing] = useState('back'); // 'back' | 'front'
-  const [scanned, setScanned] = useState(false);
-
-  // State สำหรับใส่ลิงก์
-  const [inputLink, setInputLink] = useState('');
-  const [isLinkFocused, setIsLinkFocused] = useState(false);
-
-  // State สำหรับแนบรูปภาพ
-  const [pickedImageUri, setPickedImageUri] = useState(null);
-  const [decodingImage, setDecodingImage] = useState(false);
+  // State สำหรับเข้าสู่ระบบด้วย รหัสร้าน + Username + Password
+  const [storeCodeInput, setStoreCodeInput] = useState('');
+  const [usernameInput, setUsernameInput] = useState('');
+  const [passwordInput, setPasswordInput] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
 
   // State การตรวจสอบข้อมูลร้าน
   const [verifying, setVerifying] = useState(false);
   const [recentStore, setRecentStore] = useState(null);
+
+  // State สำหรับเปลี่ยนรหัสผ่านด้วย LINE OTP
+  const [otpModalVisible, setOtpModalVisible] = useState(false);
+  const [otpStep, setOtpStep] = useState('request'); // 'request' | 'verify'
+  const [otpStoreCode, setOtpStoreCode] = useState('');
+  const [otpUsername, setOtpUsername] = useState('');
+  const [otpPhone, setOtpPhone] = useState('');
+  const [otpCodeInput, setOtpCodeInput] = useState('');
+  const [otpNewPassword, setOtpNewPassword] = useState('');
+  const [showOtpNewPass, setShowOtpNewPass] = useState(false);
+  const [otpLoading, setOtpLoading] = useState(false);
+
+  const formatPhoneDisplay = (raw) => {
+    const d = String(raw || '').replace(/[^0-9]/g, '').slice(0, 10);
+    if (d.length <= 3) return d;
+    if (d.length <= 6) return `${d.slice(0, 3)}-${d.slice(3)}`;
+    return `${d.slice(0, 3)}-${d.slice(3, 6)}-${d.slice(6)}`;
+  };
+
+  const openLineOtpModal = () => {
+    setOtpStep('request');
+    setOtpStoreCode(storeCodeInput);
+    setOtpUsername(usernameInput);
+    setOtpPhone('');
+    setOtpCodeInput('');
+    setOtpNewPassword('');
+    setShowOtpNewPass(false);
+    setOtpModalVisible(true);
+  };
+
+  const handleRequestLineOtp = async () => {
+    if (otpLoading) return;
+    const cleanCode = otpStoreCode.trim().toUpperCase();
+    const cleanUser = otpUsername.trim().toLowerCase();
+    const cleanPhone = otpPhone.replace(/[^0-9]/g, '');
+
+    if (!cleanCode || !cleanUser || cleanPhone.length < 9) {
+      showNotice('ข้อมูลไม่ครบถ้วน', 'กรุณากรอกรหัสร้าน, Username และเบอร์โทรศัพท์ 10 หลักให้ครบถ้วน');
+      return;
+    }
+
+    try {
+      setOtpLoading(true);
+      const { data, error } = await supabase.functions.invoke('staff-line-otp', {
+        body: {
+          action: 'request',
+          storeCode: cleanCode,
+          username: cleanUser,
+          phone: cleanPhone,
+        },
+      });
+
+      if (error) {
+        throw new Error(error.message || 'ไม่สามารถเชื่อมต่อระบบ LINE OTP ได้');
+      }
+      if (!data || !data.ok) {
+        showNotice('ไม่สามารถส่ง OTP ได้', data?.error || 'กรุณาตรวจสอบข้อมูลและลองใหม่อีกครั้ง');
+        return;
+      }
+
+      setOtpStep('verify');
+      showAppAlert('ส่งรหัส OTP แล้ว', data.message || 'กรุณาตรวจสอบรหัส 6 หลักในแชท LINE ของคุณ', {
+        type: 'success',
+      });
+    } catch (err) {
+      showNotice('เกิดข้อผิดพลาด', err.message || 'ไม่สามารถส่งรหัส OTP เข้า LINE ได้');
+    } finally {
+      if (isMountedRef.current) setOtpLoading(false);
+    }
+  };
+
+  const handleVerifyAndResetPassword = async () => {
+    if (otpLoading) return;
+    const cleanOtp = otpCodeInput.replace(/[^0-9]/g, '');
+    if (cleanOtp.length !== 6) {
+      showNotice('รหัส OTP ไม่ครบ', 'กรุณากรอกรหัส OTP 6 หลักที่ได้รับทาง LINE');
+      return;
+    }
+    if (otpNewPassword.length < 4 || otpNewPassword.length > 20) {
+      showNotice('ความยาวรหัสผ่านไม่ถูกต้อง', 'กรุณากำหนดรหัสผ่านใหม่ความยาว 4–20 ตัวอักษร');
+      return;
+    }
+
+    try {
+      setOtpLoading(true);
+      const { data, error } = await supabase.functions.invoke('staff-line-otp', {
+        body: {
+          action: 'verify_and_reset',
+          storeCode: otpStoreCode.trim().toUpperCase(),
+          username: otpUsername.trim().toLowerCase(),
+          phone: otpPhone.replace(/[^0-9]/g, ''),
+          otp: cleanOtp,
+          newPassword: otpNewPassword,
+        },
+      });
+
+      if (error) {
+        throw new Error(error.message || 'ไม่สามารถเชื่อมต่อระบบได้');
+      }
+      if (!data || !data.ok) {
+        showNotice('เปลี่ยนรหัสผ่านไม่สำเร็จ', data?.error || 'รหัส OTP ไม่ถูกต้องหรือหมดอายุแล้ว');
+        return;
+      }
+
+      setStoreCodeInput(otpStoreCode.trim().toUpperCase());
+      setUsernameInput(otpUsername.trim().toLowerCase());
+      setPasswordInput('');
+      setOtpModalVisible(false);
+      showAppAlert(
+        'เปลี่ยนรหัสผ่านสำเร็จ',
+        data.message || 'สามารถใช้รหัสผ่านใหม่เข้าสู่ระบบได้ทันที',
+        { type: 'success' }
+      );
+    } catch (err) {
+      showNotice('เกิดข้อผิดพลาด', err.message || 'ไม่สามารถเปลี่ยนรหัสผ่านได้');
+    } finally {
+      if (isMountedRef.current) setOtpLoading(false);
+    }
+  };
 
   const isMountedRef = useRef(true);
   const isSubmittingRef = useRef(false);
 
   useEffect(() => {
     isMountedRef.current = true;
-    requestCameraPermission();
     loadRecentStore();
     return () => {
       isMountedRef.current = false;
     };
   }, []);
-
-  const requestCameraPermission = async () => {
-    try {
-      const { status } = await Camera.requestCameraPermissionsAsync();
-      if (isMountedRef.current) {
-        setHasCameraPermission(status === 'granted');
-      }
-    } catch (err) {
-      console.warn('Camera permission request error:', err);
-      if (isMountedRef.current) {
-        setHasCameraPermission(false);
-      }
-    }
-  };
 
   const loadRecentStore = async () => {
     if (Platform.OS === 'web' && typeof window !== 'undefined') {
@@ -74,23 +170,23 @@ export default function StaffLoginScreen({ onBack, onStaffLogin, staffRole = 'ca
         const saved = localStorage.getItem('buddypos_recent_staff_store');
         if (!saved) return;
         const parsed = JSON.parse(saved);
-        if (!parsed?.id || !parsed?.staffToken) {
+        if (!parsed?.id || !parsed?.staffToken || !parsed?.staffAccountId) {
           localStorage.removeItem('buddypos_recent_staff_store');
           if (isMountedRef.current) setRecentStore(null);
           return;
         }
-        const { data } = await supabase
-          .from('restaurants')
-          .select('id, name, image_url, staff_token')
-          .eq('id', parsed.id)
-          .maybeSingle();
+        const { data: verifyRes } = await supabase.rpc('staff_verify_session', {
+          p_restaurant_id: parsed.id,
+          p_staff_token: parsed.staffToken,
+          p_staff_account_id: parsed.staffAccountId,
+        });
 
-        if (data && data.staff_token && data.staff_token === parsed.staffToken) {
+        if (verifyRes?.ok && verifyRes.restaurant) {
           if (isMountedRef.current) {
             setRecentStore({
               ...parsed,
-              name: data.name || parsed.name,
-              image_url: data.image_url || parsed.image_url || null,
+              name: verifyRes.restaurant.name || parsed.name,
+              image_url: verifyRes.restaurant.image_url || parsed.image_url || null,
             });
           }
         } else {
@@ -105,14 +201,14 @@ export default function StaffLoginScreen({ onBack, onStaffLogin, staffRole = 'ca
 
   const handleLoginRecentStore = async (storeObj) => {
     if (isSubmittingRef.current) return;
-    if (!storeObj?.id || !storeObj?.staffToken) {
+    if (!storeObj?.id || !storeObj?.staffToken || !storeObj?.staffAccountId) {
       if (Platform.OS === 'web' && typeof window !== 'undefined') {
         localStorage.removeItem('buddypos_recent_staff_store');
       }
       if (isMountedRef.current) setRecentStore(null);
       showNotice(
         'ไม่สามารถเข้าสู่ระบบได้',
-        'เจ้าของร้านได้เปลี่ยน QR Code พนักงานใหม่แล้ว กรุณาสแกน QR Code หรือวางลิงก์ชุดใหม่'
+        'กรุณากรอกรหัสร้าน ชื่อผู้ใช้ และรหัสผ่านเพื่อเข้าสู่ระบบใหม่'
       );
       return;
     }
@@ -120,13 +216,21 @@ export default function StaffLoginScreen({ onBack, onStaffLogin, staffRole = 'ca
     try {
       isSubmittingRef.current = true;
       if (isMountedRef.current) setVerifying(true);
-      const { data, error } = await supabase
-        .from('restaurants')
-        .select('id, name, image_url, staff_token, status')
-        .eq('id', storeObj.id)
-        .maybeSingle();
+      const { data: verifyRes, error } = await supabase.rpc('staff_verify_session', {
+        p_restaurant_id: storeObj.id,
+        p_staff_token: storeObj.staffToken,
+        p_staff_account_id: storeObj.staffAccountId,
+      });
 
-      if (data?.status === 'suspended') {
+      if (verifyRes?.reason === 'pending') {
+        showNotice(
+          'ร้านค้าอยู่ระหว่างรอการอนุมัติ',
+          'ร้านค้านี้กำลังรอผู้ดูแลระบบ (Admin) ตรวจสอบและกดอนุมัติเปิดร้าน ยังไม่สามารถเข้าสู่ระบบพนักงานได้'
+        );
+        return;
+      }
+
+      if (verifyRes?.reason === 'suspended') {
         showNotice(
           'ร้านค้าถูกระงับการใช้งาน',
           'ร้านค้านี้ถูกระงับการใช้งานชั่วคราวโดยผู้ดูแลระบบ ไม่สามารถเข้าสู่ระบบพนักงานได้'
@@ -134,25 +238,39 @@ export default function StaffLoginScreen({ onBack, onStaffLogin, staffRole = 'ca
         return;
       }
 
-      if (error || !data || data.staff_token !== storeObj.staffToken) {
+      if (verifyRes?.reason === 'staff_disabled') {
         if (Platform.OS === 'web' && typeof window !== 'undefined') {
           localStorage.removeItem('buddypos_recent_staff_store');
         }
         if (isMountedRef.current) setRecentStore(null);
         showNotice(
-          'QR Code เดิมถูกยกเลิกแล้ว',
-          'เจ้าของร้านได้เปลี่ยน QR Code พนักงานใหม่แล้ว กรุณาสแกน QR Code หรือใส่ลิงก์ชุดใหม่จากเจ้าของร้าน'
+          'บัญชีพนักงานถูกระงับหรือลบแล้ว',
+          'เจ้าของร้านได้ปิดการใช้งานบัญชีพนักงานนี้แล้ว กรุณาติดต่อเจ้าของร้าน'
         );
         return;
       }
 
+      if (error || !verifyRes || !verifyRes.ok || !verifyRes.restaurant) {
+        if (Platform.OS === 'web' && typeof window !== 'undefined') {
+          localStorage.removeItem('buddypos_recent_staff_store');
+        }
+        if (isMountedRef.current) setRecentStore(null);
+        showNotice(
+          'เซสชันร้านค้าหมดอายุ',
+          'กรุณากรอกรหัสร้าน ชื่อผู้ใช้ และรหัสผ่านเพื่อเข้าสู่ระบบใหม่อีกครั้ง'
+        );
+        return;
+      }
+
+      const data = verifyRes.restaurant;
       if (onStaffLogin) {
         onStaffLogin({
           ...storeObj,
           name: data.name || storeObj.name,
           image_url: data.image_url || storeObj.image_url || null,
-          staffToken: data.staff_token,
-          staffRole: staffRole || storeObj.staffRole || 'cashier',
+          staffToken: storeObj.staffToken,
+          staffName: verifyRes.staff_name || storeObj.staffName || null,
+          staffRole: verifyRes.staff_role || storeObj.staffRole || staffRole || 'cashier',
         });
       }
     } catch (err) {
@@ -178,291 +296,83 @@ export default function StaffLoginScreen({ onBack, onStaffLogin, staffRole = 'ca
 
   const showNotice = (title, message) => {
     if (!isMountedRef.current) return;
-    if (Platform.OS === 'web') {
-      alert(`${title}\n\n${message}`);
-    } else {
-      Alert.alert(title, message);
-    }
+    showAppAlert(title, message);
   };
 
   // -------------------------------------------------------------
-  // ระบบแยกและตรวจสอบข้อมูลร้านค้าจาก QR Code / ลิงก์ (Parser & Validator)
+  // ระบบเข้าสู่ระบบด้วย รหัสร้าน (Store Code) + Username + Password
   // -------------------------------------------------------------
-  const processStoreAccessData = async (rawString) => {
+  const handleCredentialLogin = async () => {
     if (isSubmittingRef.current) return;
-    if (!rawString || !rawString.trim()) {
-      showNotice('คำเตือน', 'กรุณาระบุข้อมูล QR Code หรือลิงก์ร้านค้า');
+    const cleanCode = storeCodeInput.trim().toUpperCase();
+    const cleanUsername = usernameInput.trim().toLowerCase();
+
+    if (!cleanCode) {
+      showNotice('กรุณากรอกรหัสร้าน', 'กรุณากรอกรหัสร้านที่ได้รับจากเจ้าของร้าน (เช่น BP-4219)');
       return;
     }
-
-    const clean = rawString.trim();
+    if (!cleanUsername) {
+      showNotice('กรุณากรอกชื่อผู้ใช้', 'กรุณากรอก Username ของพนักงาน');
+      return;
+    }
+    if (!passwordInput) {
+      showNotice('กรุณากรอกรหัสผ่าน', 'กรุณากรอกรหัสผ่านของพนักงาน');
+      return;
+    }
+    if (passwordInput.length > 20) {
+      showNotice('รหัสผ่านยาวเกินไป', 'รหัสผ่านต้องมีความยาวไม่เกิน 20 ตัวอักษร');
+      return;
+    }
 
     try {
       isSubmittingRef.current = true;
       if (isMountedRef.current) setVerifying(true);
 
-      let storeId = null;
-      let token = null;
-      let storeName = null;
-      let parsedStaffRole = null;
-
-      if (clean.startsWith('http://') || clean.startsWith('https://')) {
-        try {
-          const urlObj = new URL(clean);
-          storeId =
-            urlObj.searchParams.get('store_id') ||
-            urlObj.searchParams.get('restaurant_id') ||
-            urlObj.searchParams.get('id');
-          token = urlObj.searchParams.get('staff_token') || urlObj.searchParams.get('token');
-          storeName = urlObj.searchParams.get('store_name') || urlObj.searchParams.get('name');
-          parsedStaffRole = urlObj.searchParams.get('staff_role');
-        } catch {
-          const matchStore = clean.match(/[?&](?:store_id|restaurant_id|id)=([^&]+)/);
-          if (matchStore) storeId = decodeURIComponent(matchStore[1]);
-          const matchToken = clean.match(/[?&](?:staff_token|token)=([^&]+)/);
-          if (matchToken) token = decodeURIComponent(matchToken[1]);
-          const matchRole = clean.match(/[?&]staff_role=([^&]+)/);
-          if (matchRole) parsedStaffRole = decodeURIComponent(matchRole[1]);
-        }
-      } else if (clean.startsWith('{') && clean.endsWith('}')) {
-        try {
-          const parsed = JSON.parse(clean);
-          storeId = parsed.store_id || parsed.restaurant_id || parsed.id;
-          token = parsed.staff_token || parsed.token;
-          storeName = parsed.store_name || parsed.name;
-          parsedStaffRole = parsed.staff_role;
-        } catch (e) {}
-      } else {
-        token = clean;
-      }
-
-      let verifiedRestaurant = null;
-
-      if (storeId) {
-        const { data: restData, error: restErr } = await supabase
-          .from('restaurants')
-          .select('id, name, image_url, staff_token, status')
-          .eq('id', storeId)
-          .maybeSingle();
-
-        if (restErr || !restData) {
-          throw new Error('ไม่พบข้อมูลร้านค้าในระบบ กรุณาตรวจสอบ QR Code หรือลิงก์อีกครั้ง');
-        }
-
-        if (restData.status === 'suspended') {
-          throw new Error('ร้านค้านี้ถูกระงับการใช้งานชั่วคราวโดยผู้ดูแลระบบ ไม่สามารถเข้าสู่ระบบพนักงานได้');
-        }
-
-        if (!token || restData.staff_token !== token) {
-          throw new Error(
-            'QR Code หรือลิงก์พนักงานนี้หมดอายุหรือถูกเปลี่ยนใหม่แล้ว กรุณาขอ QR Code ชุดใหม่จากเจ้าของร้าน'
-          );
-        }
-
-        verifiedRestaurant = restData;
-      } else if (token) {
-        const { data: restByToken } = await supabase
-          .from('restaurants')
-          .select('id, name, image_url, staff_token, status')
-          .eq('staff_token', token)
-          .maybeSingle();
-
-        if (!restByToken) {
-          throw new Error(
-            'QR Code หรือลิงก์พนักงานนี้หมดอายุหรือถูกเปลี่ยนใหม่แล้ว กรุณาขอ QR Code ชุดใหม่จากเจ้าของร้าน'
-          );
-        }
-
-        if (restByToken.status === 'suspended') {
-          throw new Error('ร้านค้านี้ถูกระงับการใช้งานชั่วคราวโดยผู้ดูแลระบบ ไม่สามารถเข้าสู่ระบบพนักงานได้');
-        }
-
-        verifiedRestaurant = restByToken;
-      }
-
-      if (!verifiedRestaurant) {
-        throw new Error('ข้อมูล QR Code ไม่ถูกต้อง กรุณาขอ QR Code พนักงานจากเจ้าของร้าน');
-      }
-
-      const resolvedStoreName =
-        verifiedRestaurant.name || storeName || 'ร้านค้า BuddyPOS (พนักงาน)';
-
-      const resolvedStaffRole =
-        parsedStaffRole === 'kitchen' || parsedStaffRole === 'cashier'
-          ? parsedStaffRole
-          : staffRole === 'kitchen'
-          ? 'kitchen'
-          : 'cashier';
-
-      const storePayload = {
-        id: verifiedRestaurant.id,
-        restaurantId: verifiedRestaurant.id,
-        name: resolvedStoreName,
-        image_url: verifiedRestaurant.image_url || null,
-        staffToken: verifiedRestaurant.staff_token,
-        role: 'staff',
-        staffRole: resolvedStaffRole,
-        loginTime: new Date().toISOString(),
-      };
-
-      saveRecentStore(storePayload);
-      showNotice('สำเร็จ!', `เข้าสู่ระบบ ${resolvedStoreName} เรียบร้อยแล้ว`);
-
-      if (onStaffLogin) {
-        onStaffLogin(storePayload);
-      }
-    } catch (err) {
-      console.error('Process Store Access Error:', err);
-      showNotice('เข้าสู่ระบบไม่สำเร็จ', err.message || 'ข้อมูล QR Code ไม่ถูกต้อง');
-      if (isMountedRef.current) {
-        setScanned(false);
-      }
-    } finally {
-      isSubmittingRef.current = false;
-      if (isMountedRef.current) {
-        setVerifying(false);
-      }
-    }
-  };
-
-  // วิธีที่ 1: กล้องสแกน Barcode / QR Code
-  const handleBarcodeScanned = ({ data }) => {
-    if (scanned || verifying || isSubmittingRef.current) return;
-    setScanned(true);
-    processStoreAccessData(data);
-  };
-
-  // วิธีที่ 2: วางลิงก์จากคลิปบอร์ด
-  const handlePasteClipboard = async () => {
-    try {
-      let clipText = '';
-      if (Platform.OS === 'web' && navigator?.clipboard) {
-        clipText = await navigator.clipboard.readText();
-      } else {
-        clipText = await Clipboard.getStringAsync();
-      }
-
-      if (clipText && clipText.trim()) {
-        if (isMountedRef.current) setInputLink(clipText.trim());
-      } else {
-        showNotice('แจ้งเตือน', 'คลิปบอร์ดว่างเปล่า ยังไม่มีข้อความที่คัดลอกไว้');
-      }
-    } catch (err) {
-      console.warn('Paste clipboard error:', err);
-    }
-  };
-
-  // วิธีที่ 2: แนบรูปภาพ QR Code จากแกลเลอรี และถอดรหัสทันที
-  const handlePickQRImage = async () => {
-    if (isSubmittingRef.current) return;
-    try {
-      const result = await ImagePicker.launchImageLibraryAsync({
-        mediaTypes: ImagePicker.MediaTypeOptions.Images,
-        allowsEditing: false,
-        quality: 1,
+      const { data: res, error } = await supabase.rpc('staff_login_with_code', {
+        p_store_code: cleanCode,
+        p_username: cleanUsername,
+        p_password: passwordInput,
       });
 
-      if (result.canceled || !result.assets || result.assets.length === 0) {
+      if (error) {
+        console.error('staff_login_with_code error:', error);
+        showNotice('เกิดข้อผิดพลาด', 'ไม่สามารถตรวจสอบข้อมูลเข้าสู่ระบบได้ กรุณาลองใหม่อีกครั้ง');
         return;
       }
 
-      const selectedAsset = result.assets[0];
-      if (isMountedRef.current) {
-        setPickedImageUri(selectedAsset.uri);
-        setDecodingImage(true);
+      if (!res || !res.ok) {
+        showNotice(
+          'เข้าสู่ระบบไม่สำเร็จ',
+          res?.error || 'รหัสร้าน, ชื่อผู้ใช้ หรือรหัสผ่านไม่ถูกต้อง'
+        );
+        return;
       }
 
-      if (Platform.OS === 'web' && typeof window !== 'undefined') {
-        const img = new window.Image();
-        img.crossOrigin = 'Anonymous';
-        img.onload = async () => {
-          let qrResult = null;
+      const storeObj = {
+        id: res.restaurant_id,
+        restaurantId: res.restaurant_id,
+        name: res.restaurant_name,
+        image_url: res.image_url || null,
+        staffToken: res.staff_token,
+        storeCode: res.store_code,
+        staffAccountId: res.staff_account_id,
+        staffName: res.staff_name,
+        staffUsername: res.staff_username,
+        role: 'staff',
+        staffRole: res.staff_role || 'cashier',
+        loginTime: new Date().toISOString(),
+      };
 
-          if ('BarcodeDetector' in window) {
-            try {
-              const detector = new window.BarcodeDetector({ formats: ['qr_code'] });
-              const barcodes = await detector.detect(img);
-              if (barcodes && barcodes.length > 0 && barcodes[0].rawValue) {
-                qrResult = barcodes[0].rawValue;
-              }
-            } catch (detectorErr) {
-              console.warn('BarcodeDetector fallback to jsQR:', detectorErr);
-            }
-          }
-
-          if (!qrResult) {
-            try {
-              const canvas = document.createElement('canvas');
-              canvas.width = img.width;
-              canvas.height = img.height;
-              const ctx = canvas.getContext('2d', { willReadFrequently: true });
-              ctx.drawImage(img, 0, 0);
-              const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-              const code = jsQR(imageData.data, imageData.width, imageData.height, {
-                inversionAttempts: 'attemptBoth',
-              });
-              if (code && code.data) {
-                qrResult = code.data;
-              }
-            } catch (canvasErr) {
-              console.error('Canvas jsQR Decode Error:', canvasErr);
-            }
-          }
-
-          if (isMountedRef.current) {
-            setDecodingImage(false);
-          }
-
-          if (qrResult) {
-            processStoreAccessData(qrResult);
-          } else {
-            showNotice(
-              'ไม่พบ QR Code',
-              'ไม่สามารถตรวจจับ QR Code ในรูปภาพนี้ได้ กรุณาเลือกรูปภาพที่ชัดเจน'
-            );
-          }
-        };
-
-        img.onerror = () => {
-          if (isMountedRef.current) {
-            setDecodingImage(false);
-          }
-          showNotice('เกิดข้อผิดพลาด', 'ไม่สามารถโหลดรูปภาพที่เลือกได้');
-        };
-
-        img.src = selectedAsset.uri;
-      } else {
-        let qrResult = null;
-        if (typeof Camera.scanFromURLAsync === 'function') {
-          try {
-            const scanResults = await Camera.scanFromURLAsync(selectedAsset.uri, ['qr']);
-            if (Array.isArray(scanResults) && scanResults.length > 0) {
-              qrResult = scanResults[0]?.data || scanResults[0]?.raw || null;
-            }
-          } catch (scanErr) {
-            console.warn('Camera.scanFromURLAsync error:', scanErr);
-          }
-        }
-
-        if (isMountedRef.current) {
-          setDecodingImage(false);
-        }
-
-        if (qrResult) {
-          processStoreAccessData(qrResult);
-        } else {
-          showNotice(
-            'ไม่พบ QR Code ในรูปภาพ',
-            'ไม่สามารถตรวจจับ QR Code ในรูปภาพนี้ได้ กรุณาเลือกรูปที่เห็น QR Code ชัดเจน หรือใช้กล้องสแกน'
-          );
-        }
+      saveRecentStore(storeObj);
+      if (onStaffLogin) {
+        onStaffLogin(storeObj);
       }
     } catch (err) {
-      console.error('Pick QR Image Error:', err);
-      if (isMountedRef.current) {
-        setDecodingImage(false);
-      }
-      showNotice('เกิดข้อผิดพลาด', 'ไม่สามารถเลือกรูปภาพได้');
+      console.error('Credential login error:', err);
+      showNotice('เกิดข้อผิดพลาด', 'ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ได้');
+    } finally {
+      isSubmittingRef.current = false;
+      if (isMountedRef.current) setVerifying(false);
     }
   };
 
@@ -494,7 +404,11 @@ export default function StaffLoginScreen({ onBack, onStaffLogin, staffRole = 'ca
             <Text style={styles.quickStoreName} numberOfLines={1}>
               {recentStore.name}
             </Text>
-            <Text style={styles.quickStoreHint}>แตะเพื่อเข้าสู่ระบบร้านนี้ทันที</Text>
+            <Text style={styles.quickStoreHint} numberOfLines={1}>
+              {recentStore.staffName
+                ? `${recentStore.staffName} (${recentStore.staffRole === 'kitchen' ? 'ห้องครัว' : 'แคชเชียร์'})`
+                : 'แตะเพื่อเข้าสู่ระบบร้านนี้ทันที'}
+            </Text>
           </View>
           <View style={styles.quickEnterBtn}>
             <Text style={styles.quickEnterBtnText}>เข้าร้าน</Text>
@@ -505,105 +419,102 @@ export default function StaffLoginScreen({ onBack, onStaffLogin, staffRole = 'ca
     );
   };
 
-  // Component ย่อย: ส่วนแสดงร้านค้าล่าสุด (ด้านบน หรือ ด้านล่าง)
-  const renderRecentStoreSection = (showAsTopBanner = true) => {
+  const renderRecentStoreSection = () => {
     if (!recentStore) return null;
-    if (showAsTopBanner) {
-      return renderRecentStoreBanner(true);
-    }
     return (
       <View style={styles.recentBottomSection}>
         <View style={styles.recentSectionHeader}>
           <Icon name="time-outline" size={16} color={colors.textSecondary} />
-          <Text style={styles.recentSectionTitle}>ร้านค้าที่เคยเข้าใช้งานล่าสุด</Text>
+          <Text style={styles.recentSectionTitle}>บัญชีที่เข้าใช้งานล่าสุด</Text>
         </View>
         {renderRecentStoreBanner(false)}
       </View>
     );
   };
 
-  // Component ย่อย: แท็บเลือกโหมด 3 โหมด (สแกน / แนบรูป / ลิงก์)
-  const renderSegmentedTabs = (isBottom = false) => (
-    <View style={isBottom ? styles.segmentedBarBottom : styles.segmentedBar}>
-      <TouchableOpacity
-        style={[styles.segmentBtn, activeTab === 'scan' && styles.segmentBtnActive]}
-        onPress={() => {
-          setActiveTab('scan');
-          setScanned(false);
-        }}
-        activeOpacity={0.8}
-      >
-        <Icon
-          name="qr-code-outline"
-          size={15}
-          color={activeTab === 'scan' ? colors.primary : colors.textMuted}
-        />
-        <Text style={[styles.segmentText, activeTab === 'scan' && styles.segmentTextActive]}>
-          สแกน QR
+  // Component ย่อย: ฟอร์มเข้าสู่ระบบด้วย รหัสร้าน + Username + Password
+  const renderCredentialLoginForm = () => (
+    <View style={styles.credentialFormWrap}>
+      <FloatingInput
+        label="รหัสร้าน (เช่น BP-4219)"
+        icon="storefront-outline"
+        required
+        value={storeCodeInput}
+        onChangeText={(text) => setStoreCodeInput(text.toUpperCase())}
+        autoCapitalize="characters"
+        autoCorrect={false}
+        maxLength={16}
+      />
+
+      <View style={styles.storeCodeHelperBox}>
+        <Icon name="help-circle-outline" size={16} color={colors.primaryDark} />
+        <Text style={styles.storeCodeHelperText}>
+          <Text style={styles.storeCodeHelperBold}>รหัสร้านคืออะไร? </Text>
+          คือรหัสประจำร้าน 6 หลัก เช่น BP-4219 ขอได้จากเจ้าของร้าน (เมนู "พนักงาน & รหัสเข้างาน")
         </Text>
-      </TouchableOpacity>
+      </View>
+
+      <FloatingInput
+        label="ชื่อผู้ใช้พนักงาน (Username)"
+        icon="person-outline"
+        required
+        value={usernameInput}
+        onChangeText={(text) => setUsernameInput(text.replace(/\s+/g, ''))}
+        autoCapitalize="none"
+        autoCorrect={false}
+        maxLength={40}
+      />
+
+      <FloatingInput
+        label="รหัสผ่าน (4–20 ตัวอักษร)"
+        icon="lock-closed-outline"
+        required
+        value={passwordInput}
+        onChangeText={setPasswordInput}
+        secureTextEntry={!showPassword}
+        autoCapitalize="none"
+        autoCorrect={false}
+        maxLength={20}
+        rightAccessory={
+          <TouchableOpacity
+            onPress={() => setShowPassword((prev) => !prev)}
+            style={styles.eyeToggleBtn}
+            activeOpacity={0.7}
+          >
+            <Icon
+              name={showPassword ? 'eye-off-outline' : 'eye-outline'}
+              size={20}
+              color={colors.textMuted}
+            />
+          </TouchableOpacity>
+        }
+      />
 
       <TouchableOpacity
-        style={[styles.segmentBtn, activeTab === 'image' && styles.segmentBtnActive]}
-        onPress={() => setActiveTab('image')}
-        activeOpacity={0.8}
+        style={[styles.credLoginBtn, verifying && { opacity: 0.7 }]}
+        onPress={handleCredentialLogin}
+        disabled={verifying}
+        activeOpacity={0.85}
       >
-        <Icon
-          name="image-outline"
-          size={15}
-          color={activeTab === 'image' ? colors.primary : colors.textMuted}
-        />
-        <Text style={[styles.segmentText, activeTab === 'image' && styles.segmentTextActive]}>
-          แนบรูป QR
-        </Text>
-      </TouchableOpacity>
-
-      <TouchableOpacity
-        style={[styles.segmentBtn, activeTab === 'link' && styles.segmentBtnActive]}
-        onPress={() => setActiveTab('link')}
-        activeOpacity={0.8}
-      >
-        <Icon
-          name="link-outline"
-          size={15}
-          color={activeTab === 'link' ? colors.primary : colors.textMuted}
-        />
-        <Text style={[styles.segmentText, activeTab === 'link' && styles.segmentTextActive]}>
-          ใส่ลิงก์ร้าน
-        </Text>
-      </TouchableOpacity>
-    </View>
-  );
-
-  // Component ย่อย: ส่วนอัปโหลดรูปภาพ QR
-  const renderImageUploadSection = () => (
-    <View style={{ width: '100%' }}>
-      <TouchableOpacity
-        style={styles.uploadArea}
-        onPress={handlePickQRImage}
-        activeOpacity={0.8}
-      >
-        {pickedImageUri ? (
-          <View style={styles.previewBox}>
-            <Image source={{ uri: pickedImageUri }} style={styles.previewImage} />
-            {decodingImage ? (
-              <View style={styles.decodingOverlay}>
-                <ActivityIndicator size="large" color={colors.textOnPrimary} />
-                <Text style={styles.decodingText}>กำลังถอดรหัส QR...</Text>
-              </View>
-            ) : (
-              <Text style={styles.changeImageText}>แตะเพื่อเปลี่ยนรูปภาพใหม่</Text>
-            )}
-          </View>
+        {verifying ? (
+          <ActivityIndicator size="small" color={colors.textOnPrimary} />
         ) : (
-          <View style={styles.uploadPlaceholder}>
-            <View style={styles.uploadIconCircle}>
-              <Icon name="image-outline" size={28} color={colors.primary} />
-            </View>
-            <Text style={styles.uploadPrompt}>แตะเพื่อเลือกรูปภาพจากอัลบั้ม</Text>
-            <Text style={styles.uploadSubPrompt}>ระบบจะสแกนและเข้าร้านให้อัตโนมัติ</Text>
-          </View>
+          <>
+            <Icon name="log-in-outline" size={20} color={colors.textOnPrimary} />
+            <Text style={styles.credLoginBtnText}>เข้าสู่ระบบพนักงาน</Text>
+          </>
         )}
+      </TouchableOpacity>
+
+      <TouchableOpacity
+        style={styles.forgotOtpBtn}
+        onPress={openLineOtpModal}
+        activeOpacity={0.75}
+      >
+        <Icon name="chatbubble-ellipses-outline" size={16} color={colors.primaryDark} />
+        <Text style={styles.forgotOtpBtnText}>
+          ลืมรหัสผ่าน / เปลี่ยนรหัสผ่านด้วย LINE OTP
+        </Text>
       </TouchableOpacity>
     </View>
   );
@@ -616,153 +527,17 @@ export default function StaffLoginScreen({ onBack, onStaffLogin, staffRole = 'ca
         <Text style={styles.tipsTitle}>ข้อแนะนำสำหรับพนักงาน</Text>
       </View>
       <Text style={styles.tipsItem}>
-        • ขอ QR Code ได้จากเจ้าของร้านในหน้า "QR พนักงาน" หรือ "จัดการโต๊ะ"
+        • ขอ รหัสร้าน (Store Code), Username และ Password ได้จากเจ้าของร้านในเมนู "พนักงาน & รหัสเข้างาน"
       </Text>
       <Text style={styles.tipsItem}>
-        • หากเจ้าของร้านส่งรูป QR ใน LINE ให้บันทึกลงเครื่องแล้วใช้แท็บ "แนบรูป QR"
-      </Text>
-      <Text style={styles.tipsItem}>
-        • หรือให้เจ้าของร้านกด "คัดลอกลิงก์" ส่งมาให้ แล้วนำมาวางในแท็บ "ใส่ลิงก์ร้าน" ได้ทันที
+        • ระบบจะเปิดหน้าจอ แคชเชียร์ หรือ ห้องครัว ให้อัตโนมัติตามบทบาทที่เจ้าของร้านกำหนด
       </Text>
     </View>
   );
-
-  // Component ย่อย: ช่องกรอกลิงก์มาตรฐาน
-  const renderLinkInputSection = () => (
-    <View style={{ width: '100%' }}>
-      <View style={styles.labelRow}>
-        <Text style={[styles.fieldLabel, isLinkFocused && styles.fieldLabelFocused]}>
-          ลิงก์ร้านค้า หรือรหัสเข้าใช้งาน
-        </Text>
-        <TouchableOpacity
-          style={styles.pasteInlineBtn}
-          onPress={handlePasteClipboard}
-          activeOpacity={0.7}
-        >
-          <Icon name="clipboard-outline" size={14} color={colors.primary} />
-          <Text style={styles.pasteInlineText}>วางจากคลิปบอร์ด</Text>
-        </TouchableOpacity>
-      </View>
-
-      <View style={[styles.inputBox, isLinkFocused && styles.inputBoxFocused]}>
-        <View style={[styles.iconBadge, isLinkFocused && styles.iconBadgeFocused]}>
-          <Icon
-            name="link-outline"
-            size={18}
-            color={isLinkFocused ? colors.primary : colors.textMuted}
-          />
-        </View>
-        <TextInput
-          style={styles.textInput}
-          placeholder="วางลิงก์ https://... หรือรหัส Token"
-          placeholderTextColor={colors.textFaint}
-          value={inputLink}
-          onChangeText={setInputLink}
-          onFocus={() => setIsLinkFocused(true)}
-          onBlur={() => setIsLinkFocused(false)}
-          autoCapitalize="none"
-          autoCorrect={false}
-          returnKeyType="done"
-          onSubmitEditing={() => processStoreAccessData(inputLink)}
-        />
-        {inputLink.length > 0 && (
-          <TouchableOpacity
-            style={styles.clearBtn}
-            onPress={() => setInputLink('')}
-            activeOpacity={0.7}
-          >
-            <Icon name="close-circle" size={17} color={colors.textFaint} />
-          </TouchableOpacity>
-        )}
-      </View>
-
-      <TouchableOpacity
-        style={[
-          styles.submitBtn,
-          { marginTop: 12 },
-          (!inputLink.trim() || verifying) && styles.btnDisabled,
-        ]}
-        onPress={() => processStoreAccessData(inputLink)}
-        disabled={!inputLink.trim() || verifying}
-        activeOpacity={0.85}
-      >
-        {verifying ? (
-          <ActivityIndicator color="#FFFFFF" />
-        ) : (
-          <View style={styles.btnContentRow}>
-            <Icon name="log-in-outline" size={19} color="#FFFFFF" />
-            <Text style={styles.submitBtnText}>เข้าสู่ระบบด้วยลิงก์</Text>
-          </View>
-        )}
-      </TouchableOpacity>
-    </View>
-  );
-
-  // Component ย่อย: กล้องสแกน QR
-  const renderCameraScannerBox = () =>
-    hasCameraPermission === false ? (
-      <View style={styles.permissionBox}>
-        <View style={styles.permissionIconWrap}>
-          <Icon name="camera-outline" size={28} color={colors.textMuted} />
-        </View>
-        <Text style={styles.permissionTitle}>ยังไม่ได้รับอนุญาตให้ใช้กล้อง</Text>
-        <Text style={styles.permissionDesc}>
-          กดอนุญาตกล้องด้านล่าง หรือเลือกใช้วิธี "เลือกรูป QR" / "วางลิงก์ร้าน" แทนได้ทันที
-        </Text>
-        <TouchableOpacity
-          style={styles.permissionBtn}
-          onPress={requestCameraPermission}
-          activeOpacity={0.85}
-        >
-          <Icon name="refresh-outline" size={16} color="#FFFFFF" />
-          <Text style={styles.permissionBtnText}>ขอสิทธิ์ใช้งานกล้องใหม่</Text>
-        </TouchableOpacity>
-      </View>
-    ) : (
-      <View style={styles.cameraBox}>
-        <CameraView
-          facing={facing}
-          onBarcodeScanned={scanned ? undefined : handleBarcodeScanned}
-          barcodeScannerSettings={{ barcodeTypes: ['qr'] }}
-          style={StyleSheet.absoluteFillObject}
-        />
-        <View style={styles.scannerOverlay}>
-          <View style={styles.scanTargetBox}>
-            <View style={styles.cornerTL} />
-            <View style={styles.cornerTR} />
-            <View style={styles.cornerBL} />
-            <View style={styles.cornerBR} />
-            {verifying && (
-              <View style={styles.verifyingOverlay}>
-                <ActivityIndicator size="large" color="#10B981" />
-                <Text style={styles.verifyingText}>กำลังตรวจสอบ...</Text>
-              </View>
-            )}
-          </View>
-          <Text style={styles.scannerGuideText}>วาง QR Code ให้อยู่ในกรอบสีเขียว</Text>
-        </View>
-
-        <TouchableOpacity
-          style={styles.switchCameraBtn}
-          onPress={() => setFacing(facing === 'back' ? 'front' : 'back')}
-        >
-          <Icon name="camera-reverse-outline" size={16} color={colors.textOnPrimary} />
-          <Text style={styles.switchCameraText}>สลับกล้อง</Text>
-        </TouchableOpacity>
-
-        {scanned && !verifying && (
-          <TouchableOpacity style={styles.rescanBtn} onPress={() => setScanned(false)}>
-            <Text style={styles.rescanBtnText}>แตะเพื่อสแกนใหม่อีกครั้ง</Text>
-          </TouchableOpacity>
-        )}
-      </View>
-    );
 
   return (
     <View style={styles.root}>
       <StatusBar barStyle="dark-content" backgroundColor={colors.bg} />
-
-
 
       {/* ปุ่มย้อนกลับซ้ายบน */}
       <View style={styles.topBar}>
@@ -793,42 +568,189 @@ export default function StaffLoginScreen({ onBack, onStaffLogin, staffRole = 'ca
             </View>
             <Text style={styles.brandTitle}>BuddyPOS</Text>
             <Text style={styles.brandSub}>
-              {staffRole === 'kitchen'
-                ? 'เข้าสู่ระบบสำหรับพนักงานครัว (Kitchen Staff)'
-                : 'เข้าสู่ระบบสำหรับพนักงานขาย / แคชเชียร์ (Cashier)'}
+              เข้าสู่ระบบสำหรับพนักงาน (แคชเชียร์ / ห้องครัว)
             </Text>
           </View>
 
-          {/* การ์ดหลัก: เนื้อหาโหมด + แท็บสลับโหมดอยู่ด้านล่างของการ์ด */}
+          {/* การ์ดหลัก: ฟอร์มรหัสร้าน + Username + Password */}
           <View style={styles.card}>
             <View style={styles.cardHeaderArea}>
-              <Text style={styles.cardModeTitle}>
-                {activeTab === 'scan' && 'สแกน QR Code เข้าร้าน'}
-                {activeTab === 'image' && 'แนบรูปภาพ QR Code'}
-                {activeTab === 'link' && 'ใส่ลิงก์ร้านค้า / รหัส Token'}
-              </Text>
+              <Text style={styles.cardModeTitle}>เข้าสู่ระบบด้วยรหัสร้านและบัญชีพนักงาน</Text>
               <Text style={styles.cardModeSub}>
-                {activeTab === 'scan' && 'เล็งกล้องไปที่ QR Code พนักงาน หรือ QR โต๊ะอาหาร'}
-                {activeTab === 'image' && 'เลือกรูป QR Code ที่บันทึกไว้จาก LINE หรืออัลบั้มภาพ'}
-                {activeTab === 'link' && 'วางลิงก์ที่ได้รับจากเจ้าของร้านเพื่อเข้าสู่ระบบ'}
+                กรอกรหัสร้าน (เช่น BP-4219) พร้อม Username และ Password ที่เจ้าของร้านกำหนด
               </Text>
             </View>
 
-            {activeTab === 'scan' && renderCameraScannerBox()}
-            {activeTab === 'image' && renderImageUploadSection()}
-            {activeTab === 'link' && renderLinkInputSection()}
-
-            {/* แท็บสลับโหมด 3 แท็บ วางไว้ด้านล่างของการ์ด (กดสลับด้วยนิ้วโป้งสะดวก) */}
-            {renderSegmentedTabs(true)}
+            {renderCredentialLoginForm()}
           </View>
 
           {/* แถบร้านค้าที่เคยเข้าใช้งานล่าสุด (วางใต้การ์ด) */}
-          {renderRecentStoreSection(false)}
+          {renderRecentStoreSection()}
 
           {/* กล่องคำแนะนำสำหรับพนักงาน */}
           {renderTipsBox()}
         </View>
       </ScrollView>
+
+      {/* โมดอลเปลี่ยนรหัสผ่านพนักงานด้วย LINE OTP 6 หลัก */}
+      <Modal
+        visible={otpModalVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => !otpLoading && setOtpModalVisible(false)}
+      >
+        <View style={styles.otpOverlay}>
+          <View style={styles.otpCard}>
+            <View style={styles.otpHeader}>
+              <View style={styles.otpHeaderLeft}>
+                <View style={styles.otpIconCircle}>
+                  <Icon name="chatbubble-ellipses" size={20} color="#15803D" />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.otpTitle}>เปลี่ยนรหัสผ่านด้วย LINE OTP</Text>
+                  <Text style={styles.otpSub}>
+                    {otpStep === 'request'
+                      ? 'ขั้นที่ 1/2: ยืนยันข้อมูลเพื่อรับรหัส 6 หลักทาง LINE'
+                      : 'ขั้นที่ 2/2: กรอกรหัส OTP 6 หลักและตั้งรหัสผ่านใหม่'}
+                  </Text>
+                </View>
+              </View>
+              <TouchableOpacity
+                style={styles.otpCloseBtn}
+                onPress={() => !otpLoading && setOtpModalVisible(false)}
+              >
+                <Icon name="close" size={18} color={colors.textSecondary} />
+              </TouchableOpacity>
+            </View>
+
+            {otpStep === 'request' ? (
+              <View style={{ marginTop: 12 }}>
+                <FloatingInput
+                  label="รหัสร้าน (เช่น BP-3687)"
+                  icon="storefront-outline"
+                  required
+                  value={otpStoreCode}
+                  onChangeText={(txt) => setOtpStoreCode(txt.toUpperCase())}
+                  autoCapitalize="characters"
+                  autoCorrect={false}
+                  maxLength={16}
+                />
+                <FloatingInput
+                  label="Username พนักงาน"
+                  icon="person-outline"
+                  required
+                  value={otpUsername}
+                  onChangeText={(txt) => setOtpUsername(txt.replace(/\s+/g, ''))}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  maxLength={40}
+                />
+                <FloatingInput
+                  label="เบอร์โทรศัพท์ที่ลงทะเบียนไว้ (08X-XXX-XXXX)"
+                  icon="call-outline"
+                  required
+                  value={otpPhone}
+                  onChangeText={(txt) => setOtpPhone(formatPhoneDisplay(txt))}
+                  keyboardType="phone-pad"
+                  maxLength={12}
+                />
+
+                <View style={styles.otpLineBox}>
+                  <View style={styles.otpLineQrWrap}>
+                    <QRCode value={LINE_OA_URL} size={68} />
+                  </View>
+                  <View style={styles.otpLineInfo}>
+                    <Text style={styles.otpLineTitle}>ยังไม่เคยผูก LINE ({LINE_OA_ID})?</Text>
+                    <Text style={styles.otpHintText}>
+                      สแกน QR หรือกดปุ่มเพื่อเพิ่มเพื่อน LINE OA แล้วพิมพ์เบอร์โทร 10 หลักส่งในแชทก่อน 1 ครั้ง
+                    </Text>
+                    <TouchableOpacity
+                      style={styles.otpAddLineBtn}
+                      onPress={() => Linking.openURL(LINE_OA_URL)}
+                      activeOpacity={0.85}
+                    >
+                      <Icon name="chatbubble-ellipses" size={13} color="#FFFFFF" />
+                      <Text style={styles.otpAddLineBtnText}>เพิ่มเพื่อน LINE OA</Text>
+                    </TouchableOpacity>
+                  </View>
+                </View>
+
+                <TouchableOpacity
+                  style={[styles.credLoginBtn, otpLoading && { opacity: 0.7 }]}
+                  onPress={handleRequestLineOtp}
+                  disabled={otpLoading}
+                  activeOpacity={0.85}
+                >
+                  {otpLoading ? (
+                    <ActivityIndicator size="small" color="#FFFFFF" />
+                  ) : (
+                    <>
+                      <Icon name="paper-plane-outline" size={18} color="#FFFFFF" />
+                      <Text style={styles.credLoginBtnText}>ส่งรหัส OTP เข้า LINE</Text>
+                    </>
+                  )}
+                </TouchableOpacity>
+              </View>
+            ) : (
+              <View style={{ marginTop: 12 }}>
+                <FloatingInput
+                  label="รหัส OTP 6 หลักจากแชท LINE"
+                  icon="keypad-outline"
+                  required
+                  value={otpCodeInput}
+                  onChangeText={(txt) => setOtpCodeInput(txt.replace(/[^0-9]/g, '').slice(0, 6))}
+                  keyboardType="numeric"
+                  maxLength={6}
+                />
+                <FloatingInput
+                  label="รหัสผ่านใหม่ (4–20 ตัวอักษร)"
+                  icon="lock-closed-outline"
+                  required
+                  value={otpNewPassword}
+                  onChangeText={setOtpNewPassword}
+                  secureTextEntry={!showOtpNewPass}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  maxLength={20}
+                  rightAccessory={
+                    <TouchableOpacity
+                      onPress={() => setShowOtpNewPass((prev) => !prev)}
+                      style={styles.eyeToggleBtn}
+                    >
+                      <Icon
+                        name={showOtpNewPass ? 'eye-off-outline' : 'eye-outline'}
+                        size={20}
+                        color={colors.textMuted}
+                      />
+                    </TouchableOpacity>
+                  }
+                />
+
+                <View style={styles.otpStep2Btns}>
+                  <TouchableOpacity
+                    style={styles.otpBackStepBtn}
+                    onPress={() => setOtpStep('request')}
+                    disabled={otpLoading}
+                  >
+                    <Text style={styles.otpBackStepText}>ย้อนกลับ</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={[styles.credLoginBtn, { flex: 1, marginTop: 0 }, otpLoading && { opacity: 0.7 }]}
+                    onPress={handleVerifyAndResetPassword}
+                    disabled={otpLoading}
+                  >
+                    {otpLoading ? (
+                      <ActivityIndicator size="small" color="#FFFFFF" />
+                    ) : (
+                      <Text style={styles.credLoginBtnText}>ยืนยันเปลี่ยนรหัสผ่าน</Text>
+                    )}
+                  </TouchableOpacity>
+                </View>
+              </View>
+            )}
+          </View>
+        </View>
+      </Modal>
     </View>
   );
 }
@@ -915,13 +837,69 @@ const styles = StyleSheet.create({
     textAlign: 'center',
   },
 
-  /* การ์ดร้านที่เคยเข้าล่าสุด (วางบนสุดให้กดง่าย) */
+  /* การ์ดหลัก */
+  card: {
+    width: '100%',
+    backgroundColor: '#FFFFFF',
+    borderRadius: radius.xl,
+    padding: spacing.xl,
+    borderWidth: 1,
+    borderColor: colors.borderLight,
+    ...shadow.card,
+  },
+  cardHeaderArea: {
+    width: '100%',
+    marginBottom: spacing.md,
+    alignItems: 'center',
+  },
+  cardModeTitle: {
+    fontSize: fontSize.md,
+    fontWeight: '700',
+    color: colors.textPrimary,
+    marginBottom: 4,
+    textAlign: 'center',
+  },
+  cardModeSub: {
+    fontSize: fontSize.xs,
+    color: colors.textMuted,
+    textAlign: 'center',
+    lineHeight: 18,
+  },
+
+  /* ฟอร์มล็อกอินด้วย รหัสร้าน + Username + Password */
+  credentialFormWrap: {
+    width: '100%',
+    marginTop: 4,
+  },
+  eyeToggleBtn: {
+    padding: 6,
+    marginLeft: 4,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  credLoginBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    backgroundColor: colors.primary,
+    borderRadius: 14,
+    paddingVertical: 14,
+    marginTop: 4,
+    ...shadow.sm,
+  },
+  credLoginBtnText: {
+    fontSize: 15.5,
+    fontWeight: '700',
+    color: colors.textOnPrimary,
+  },
+
+  /* การ์ดร้านที่เคยเข้าล่าสุด */
   quickStoreCard: {
     width: '100%',
     backgroundColor: '#FFFFFF',
     borderRadius: 20,
     padding: 16,
-    marginBottom: 16,
     borderWidth: 1.5,
     borderColor: colors.primary,
     ...shadow.card,
@@ -960,14 +938,14 @@ const styles = StyleSheet.create({
     height: 48,
     borderRadius: 12,
     backgroundColor: colors.primarySoft,
-    alignItems: 'center',
     justifyContent: 'center',
+    alignItems: 'center',
     marginRight: 12,
   },
   quickStoreName: {
-    fontSize: 17,
-    fontWeight: '800',
-    color: colors.text,
+    fontSize: 15,
+    fontWeight: '700',
+    color: colors.textPrimary,
   },
   quickStoreHint: {
     fontSize: 12,
@@ -977,445 +955,19 @@ const styles = StyleSheet.create({
   quickEnterBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 5,
+    gap: 4,
     backgroundColor: colors.primary,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
     borderRadius: 12,
     marginLeft: 8,
   },
   quickEnterBtnText: {
-    fontSize: 13,
+    fontSize: 12.5,
     fontWeight: '700',
     color: '#FFFFFF',
   },
 
-  /* การ์ดหลัก */
-  card: {
-    width: '100%',
-    backgroundColor: colors.surface,
-    borderRadius: 20,
-    paddingVertical: 24,
-    paddingHorizontal: 22,
-    borderWidth: 1,
-    borderColor: colors.border,
-    ...shadow.card,
-  },
-  sectionHeaderTitle: {
-    fontSize: 18,
-    fontWeight: '800',
-    color: colors.text,
-    textAlign: 'center',
-  },
-  sectionHeaderSub: {
-    fontSize: 13,
-    color: colors.textMuted,
-    textAlign: 'center',
-    marginTop: 4,
-    marginBottom: 18,
-  },
-
-
-  /* แถบสลับโหมด 3 แท็บ (แบบที่ 3) */
-  segmentedBar: {
-    flexDirection: 'row',
-    backgroundColor: colors.surfaceSubtle,
-    padding: 4,
-    borderRadius: 12,
-    marginBottom: 18,
-    borderWidth: 1,
-    borderColor: colors.border,
-  },
-  segmentBtn: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingVertical: 10,
-    borderRadius: 9,
-    gap: 5,
-  },
-  segmentBtnActive: {
-    backgroundColor: '#FFFFFF',
-    ...shadow.sm,
-  },
-  segmentText: {
-    fontSize: 13,
-    fontWeight: '600',
-    color: colors.textMuted,
-  },
-  segmentTextActive: {
-    color: colors.text,
-    fontWeight: '700',
-  },
-
-  /* กล้องสแกน */
-  cameraBox: {
-    height: 270,
-    borderRadius: 16,
-    overflow: 'hidden',
-    position: 'relative',
-    backgroundColor: '#000000',
-  },
-  scannerOverlay: {
-    ...StyleSheet.absoluteFillObject,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: 'rgba(0,0,0,0.3)',
-  },
-  scanTargetBox: {
-    width: 180,
-    height: 180,
-    borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.4)',
-    position: 'relative',
-    borderRadius: radius.lg,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  cornerTL: {
-    position: 'absolute',
-    top: -2,
-    left: -2,
-    width: 28,
-    height: 28,
-    borderTopWidth: 4,
-    borderLeftWidth: 4,
-    borderColor: '#10B981',
-    borderTopLeftRadius: radius.lg,
-  },
-  cornerTR: {
-    position: 'absolute',
-    top: -2,
-    right: -2,
-    width: 28,
-    height: 28,
-    borderTopWidth: 4,
-    borderRightWidth: 4,
-    borderColor: '#10B981',
-    borderTopRightRadius: radius.lg,
-  },
-  cornerBL: {
-    position: 'absolute',
-    bottom: -2,
-    left: -2,
-    width: 28,
-    height: 28,
-    borderBottomWidth: 4,
-    borderLeftWidth: 4,
-    borderColor: '#10B981',
-    borderBottomLeftRadius: radius.lg,
-  },
-  cornerBR: {
-    position: 'absolute',
-    bottom: -2,
-    right: -2,
-    width: 28,
-    height: 28,
-    borderBottomWidth: 4,
-    borderRightWidth: 4,
-    borderColor: '#10B981',
-    borderBottomRightRadius: radius.lg,
-  },
-  verifyingOverlay: {
-    backgroundColor: 'rgba(0,0,0,0.7)',
-    borderRadius: radius.md,
-    padding: spacing.lg,
-    alignItems: 'center',
-  },
-  verifyingText: {
-    color: colors.textOnPrimary,
-    fontSize: fontSize.sm,
-    marginTop: 8,
-    fontWeight: '700',
-  },
-  scannerGuideText: {
-    color: colors.textOnPrimary,
-    fontSize: fontSize.sm,
-    marginTop: spacing.lg,
-    backgroundColor: 'rgba(0,0,0,0.6)',
-    paddingHorizontal: 12,
-    paddingVertical: 4,
-    borderRadius: radius.md,
-  },
-  switchCameraBtn: {
-    position: 'absolute',
-    bottom: 12,
-    right: 12,
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: 'rgba(0,0,0,0.6)',
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: radius.pill,
-  },
-  switchCameraText: {
-    color: colors.textOnPrimary,
-    fontSize: fontSize.sm,
-    fontWeight: '700',
-    marginLeft: 4,
-  },
-  rescanBtn: {
-    position: 'absolute',
-    bottom: 12,
-    alignSelf: 'center',
-    backgroundColor: colors.primary,
-    paddingHorizontal: spacing.lg,
-    paddingVertical: 8,
-    borderRadius: radius.pill,
-  },
-  rescanBtnText: {
-    color: colors.textOnPrimary,
-    fontSize: fontSize.sm + 1,
-    fontWeight: '700',
-  },
-
-  /* กล่องขอสิทธิ์กล้อง */
-  permissionBox: {
-    paddingVertical: 24,
-    paddingHorizontal: 18,
-    backgroundColor: '#F8FAFC',
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: colors.border,
-    alignItems: 'center',
-  },
-  permissionIconWrap: {
-    width: 52,
-    height: 52,
-    borderRadius: 26,
-    backgroundColor: colors.surface,
-    borderWidth: 1,
-    borderColor: colors.border,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 10,
-  },
-  permissionTitle: {
-    fontSize: 15,
-    fontWeight: '700',
-    color: colors.text,
-    textAlign: 'center',
-  },
-  permissionDesc: {
-    fontSize: 13,
-    color: colors.textMuted,
-    textAlign: 'center',
-    marginTop: 4,
-    lineHeight: 19,
-  },
-  permissionBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    marginTop: 14,
-    backgroundColor: colors.primary,
-    paddingVertical: 10,
-    paddingHorizontal: 18,
-    borderRadius: 12,
-  },
-  permissionBtnText: {
-    color: '#FFFFFF',
-    fontSize: 13,
-    fontWeight: '700',
-  },
-
-  /* ช่องใส่ลิงก์ */
-  labelRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 8,
-  },
-  fieldLabel: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: colors.textSecondary,
-  },
-  fieldLabelFocused: {
-    color: colors.primary,
-  },
-  pasteInlineBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-  },
-  pasteInlineText: {
-    fontSize: 13,
-    fontWeight: '600',
-    color: colors.primary,
-  },
-  inputBox: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    height: 50,
-    backgroundColor: '#F8FAFC',
-    borderWidth: 1.5,
-    borderColor: colors.border,
-    borderRadius: 14,
-    paddingHorizontal: 10,
-  },
-  inputBoxFocused: {
-    backgroundColor: '#FFFFFF',
-    borderColor: colors.primary,
-    ...Platform.select({
-      web: {
-        boxShadow: '0 0 0 3px rgba(5, 150, 105, 0.12)',
-      },
-      default: {},
-    }),
-  },
-  iconBadge: {
-    width: 34,
-    height: 34,
-    borderRadius: 9,
-    backgroundColor: '#FFFFFF',
-    borderWidth: 1,
-    borderColor: colors.borderLight,
-    justifyContent: 'center',
-    alignItems: 'center',
-    marginRight: 10,
-  },
-  iconBadgeFocused: {
-    backgroundColor: colors.primarySoft,
-    borderColor: colors.primaryBorder,
-  },
-  textInput: {
-    flex: 1,
-    height: '100%',
-    fontSize: 14,
-    fontWeight: '500',
-    color: colors.text,
-    ...Platform.select({
-      web: {
-        outlineStyle: 'none',
-      },
-      default: {},
-    }),
-  },
-  clearBtn: {
-    paddingHorizontal: 6,
-    paddingVertical: 6,
-  },
-  submitBtn: {
-    height: 50,
-    backgroundColor: colors.primary,
-    borderRadius: 14,
-    alignItems: 'center',
-    justifyContent: 'center',
-    ...shadow.sm,
-  },
-  btnContentRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-  },
-  submitBtnText: {
-    color: '#FFFFFF',
-    fontSize: 15,
-    fontWeight: '700',
-  },
-  btnDisabled: {
-    backgroundColor: colors.textFaint,
-    opacity: 0.7,
-  },
-
-  /* อัปโหลดรูป */
-  uploadArea: {
-    borderWidth: 1.5,
-    borderStyle: 'dashed',
-    borderColor: colors.primaryBorder,
-    borderRadius: 16,
-    backgroundColor: colors.primarySoft,
-    padding: 22,
-    alignItems: 'center',
-    justifyContent: 'center',
-    minHeight: 160,
-  },
-  uploadPlaceholder: {
-    alignItems: 'center',
-  },
-  uploadIconCircle: {
-    width: 52,
-    height: 52,
-    borderRadius: 26,
-    backgroundColor: colors.surface,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 10,
-  },
-  uploadPrompt: {
-    fontSize: 15,
-    fontWeight: '700',
-    color: colors.primaryDeep,
-  },
-  uploadSubPrompt: {
-    fontSize: 12,
-    color: colors.textMuted,
-    marginTop: 4,
-  },
-  previewBox: {
-    alignItems: 'center',
-    position: 'relative',
-  },
-  previewImage: {
-    width: 130,
-    height: 130,
-    borderRadius: 12,
-  },
-  decodingOverlay: {
-    ...StyleSheet.absoluteFillObject,
-    backgroundColor: 'rgba(0,0,0,0.6)',
-    borderRadius: 12,
-    alignItems: 'center',
-    justifyContent: 'center',
-    padding: 10,
-  },
-  decodingText: {
-    color: colors.textOnPrimary,
-    fontSize: 12,
-    fontWeight: '700',
-    marginTop: 6,
-  },
-  changeImageText: {
-    color: colors.primary,
-    fontSize: 13,
-    fontWeight: '700',
-    marginTop: 8,
-  },
-
-
-  /* แท็บสลับโหมดอยู่ด้านล่างของการ์ด */
-  segmentedBarBottom: {
-    flexDirection: 'row',
-    backgroundColor: colors.surfaceSubtle,
-    borderRadius: radius.md,
-    padding: 4,
-    marginTop: spacing.lg,
-    width: '100%',
-    borderWidth: 1,
-    borderColor: colors.borderLight,
-  },
-
-  /* หัวข้อโหมดภายในการ์ด */
-  cardHeaderArea: {
-    width: '100%',
-    marginBottom: spacing.md,
-    alignItems: 'center',
-  },
-  cardModeTitle: {
-    fontSize: fontSize.md,
-    fontWeight: '700',
-    color: colors.textPrimary,
-    marginBottom: 4,
-  },
-  cardModeSub: {
-    fontSize: fontSize.xs,
-    color: colors.textMuted,
-    textAlign: 'center',
-  },
-
-  /* ส่วนร้านค้าล่าสุดเมื่อวางด้านล่าง */
   recentBottomSection: {
     width: '100%',
     marginTop: spacing.lg,
@@ -1459,5 +1011,180 @@ const styles = StyleSheet.create({
     color: '#B45309',
     lineHeight: 17,
     marginTop: 2,
+  },
+  forgotOtpBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    marginTop: 12,
+    paddingVertical: 10,
+    borderRadius: 12,
+    backgroundColor: colors.primarySoft,
+    borderWidth: 1,
+    borderColor: colors.primaryBorder,
+  },
+  forgotOtpBtnText: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: colors.primaryDark,
+  },
+  otpOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(15, 23, 42, 0.55)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 16,
+  },
+  otpCard: {
+    width: '100%',
+    maxWidth: 420,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 22,
+    padding: 20,
+    ...shadow.raised,
+  },
+  otpHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    paddingBottom: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.borderLight,
+  },
+  otpHeaderLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flex: 1,
+    gap: 10,
+  },
+  otpIconCircle: {
+    width: 40,
+    height: 40,
+    borderRadius: 12,
+    backgroundColor: '#DCFCE7',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  otpTitle: {
+    fontSize: 15.5,
+    fontWeight: '800',
+    color: colors.text,
+  },
+  otpSub: {
+    fontSize: 11.5,
+    color: colors.textMuted,
+    marginTop: 2,
+  },
+  otpCloseBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: colors.surfaceSubtle,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  otpHintBox: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 6,
+    backgroundColor: '#F0FDF4',
+    borderWidth: 1,
+    borderColor: '#BBF7D0',
+    borderRadius: 10,
+    padding: 10,
+    marginBottom: 12,
+  },
+  otpHintText: {
+    fontSize: 11.5,
+    color: '#166534',
+    lineHeight: 16,
+  },
+  otpLineBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    backgroundColor: '#F0FDF4',
+    borderWidth: 1,
+    borderColor: '#BBF7D0',
+    borderRadius: 12,
+    padding: 10,
+    marginBottom: 12,
+  },
+  otpLineQrWrap: {
+    padding: 5,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: '#DCFCE7',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  otpLineInfo: {
+    flex: 1,
+    minWidth: 0,
+  },
+  otpLineTitle: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#14532D',
+    marginBottom: 2,
+  },
+  otpAddLineBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    gap: 5,
+    backgroundColor: '#06C755',
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
+    marginTop: 7,
+  },
+  otpAddLineBtnText: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: '#FFFFFF',
+  },
+  otpStep2Btns: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginTop: 4,
+  },
+  otpBackStepBtn: {
+    paddingHorizontal: 14,
+    paddingVertical: 14,
+    borderRadius: 14,
+    backgroundColor: colors.surfaceSubtle,
+  },
+  otpBackStepText: {
+    fontSize: 13.5,
+    fontWeight: '700',
+    color: colors.textSecondary,
+  },
+  storeCodeHelperBox: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 7,
+    backgroundColor: colors.primarySoft,
+    borderWidth: 1,
+    borderColor: '#A7F3D0',
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    marginTop: -6,
+    marginBottom: 12,
+  },
+  storeCodeHelperText: {
+    flex: 1,
+    fontSize: 12,
+    lineHeight: 17,
+    color: colors.textSecondary,
+  },
+  storeCodeHelperBold: {
+    fontWeight: '700',
+    color: colors.primaryDark,
   },
 });

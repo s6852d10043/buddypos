@@ -17,6 +17,26 @@ import StaffLoginScreen from "./src/screens/StaffLoginScreen";
 import StaffMainScreen from "./src/screens/StaffMainScreen";
 import CustomerOrderScreen from "./src/screens/CustomerOrderScreen";
 import SuperAdminScreen from "./src/screens/SuperAdminScreen";
+import AppDialogHost, { showAppAlert } from "./src/components/AppDialogHost";
+import NetworkStatusBanner from "./src/components/NetworkStatusBanner";
+
+if (Platform.OS === "web" && typeof document !== "undefined") {
+  const styleId = "buddypos-web-input-reset";
+  if (!document.getElementById(styleId)) {
+    const styleEl = document.createElement("style");
+    styleEl.id = styleId;
+    styleEl.textContent = `
+      input:focus, textarea:focus, select:focus {
+        outline: none !important;
+      }
+      input, textarea {
+        min-width: 0;
+        box-sizing: border-box;
+      }
+    `;
+    document.head.appendChild(styleEl);
+  }
+}
 
 const STORAGE_ROLE_KEY = "buddypos_role";
 const STORAGE_ACTIVE_STORE_KEY = "buddypos_active_store";
@@ -39,9 +59,10 @@ class ErrorBoundary extends React.Component {
 
   handleResetToHome = async () => {
     try {
-      await AsyncStorage.removeItem(STORAGE_ACTIVE_STORE_KEY);
       if (Platform.OS === "web" && typeof window !== "undefined") {
-        localStorage.removeItem(STORAGE_ACTIVE_STORE_KEY);
+        sessionStorage.removeItem(STORAGE_ACTIVE_STORE_KEY);
+      } else {
+        await AsyncStorage.removeItem(STORAGE_ACTIVE_STORE_KEY);
       }
     } catch (e) {
       // ignore storage cleanup errors
@@ -113,16 +134,16 @@ export default function App() {
   const handleSelectRole = (role) => {
     setSelectedRole(role);
     try {
-      if (role) {
-        AsyncStorage.setItem(STORAGE_ROLE_KEY, role);
-        if (Platform.OS === "web" && typeof window !== "undefined") {
-          localStorage.setItem(STORAGE_ROLE_KEY, role);
+      if (Platform.OS === "web" && typeof window !== "undefined") {
+        if (role) {
+          sessionStorage.setItem(STORAGE_ROLE_KEY, role);
+        } else {
+          sessionStorage.removeItem(STORAGE_ROLE_KEY);
         }
+      } else if (role) {
+        AsyncStorage.setItem(STORAGE_ROLE_KEY, role);
       } else {
         AsyncStorage.removeItem(STORAGE_ROLE_KEY);
-        if (Platform.OS === "web" && typeof window !== "undefined") {
-          localStorage.removeItem(STORAGE_ROLE_KEY);
-        }
       }
     } catch (e) {
       // ignore storage errors
@@ -133,9 +154,10 @@ export default function App() {
     const nextView = view || "dashboard";
     setDashboardView(nextView);
     try {
-      AsyncStorage.setItem(STORAGE_DASHBOARD_VIEW_KEY, nextView);
       if (Platform.OS === "web" && typeof window !== "undefined") {
-        localStorage.setItem(STORAGE_DASHBOARD_VIEW_KEY, nextView);
+        sessionStorage.setItem(STORAGE_DASHBOARD_VIEW_KEY, nextView);
+      } else {
+        AsyncStorage.setItem(STORAGE_DASHBOARD_VIEW_KEY, nextView);
       }
     } catch (e) {
       // ignore storage errors
@@ -147,15 +169,17 @@ export default function App() {
     try {
       if (storeObj) {
         const serialized = JSON.stringify(storeObj);
-        AsyncStorage.setItem(STORAGE_ACTIVE_STORE_KEY, serialized);
         if (Platform.OS === "web" && typeof window !== "undefined") {
-          localStorage.setItem(STORAGE_ACTIVE_STORE_KEY, serialized);
+          sessionStorage.setItem(STORAGE_ACTIVE_STORE_KEY, serialized);
+        } else {
+          AsyncStorage.setItem(STORAGE_ACTIVE_STORE_KEY, serialized);
         }
       } else {
         handleUpdateDashboardView("dashboard");
-        AsyncStorage.removeItem(STORAGE_ACTIVE_STORE_KEY);
         if (Platform.OS === "web" && typeof window !== "undefined") {
-          localStorage.removeItem(STORAGE_ACTIVE_STORE_KEY);
+          sessionStorage.removeItem(STORAGE_ACTIVE_STORE_KEY);
+        } else {
+          AsyncStorage.removeItem(STORAGE_ACTIVE_STORE_KEY);
         }
       }
     } catch (e) {
@@ -164,7 +188,7 @@ export default function App() {
   };
 
   const parseAndSetSession = async (urlStr) => {
-    if (!urlStr) return;
+    if (!urlStr) return { isAdminFlow: false };
     const getParam = (str, param) => {
       const match = str.match(new RegExp(`[#?&]${param}=([^&]*)`));
       return match ? decodeURIComponent(match[1]) : null;
@@ -175,6 +199,18 @@ export default function App() {
     const authCode = getParam(urlStr, "code");
     const idToken = getParam(urlStr, "id_token");
     const oauthState = getParam(urlStr, "state");
+    const oauthError = getParam(urlStr, "error");
+    const oauthErrorDesc = getParam(urlStr, "error_description");
+
+    const stateIsAdmin = Boolean(oauthState && oauthState.startsWith("web_admin."));
+    const stateNonce =
+      oauthState && (oauthState.startsWith("web_admin.") || oauthState.startsWith("web_owner."))
+        ? oauthState.slice(oauthState.indexOf(".") + 1)
+        : undefined;
+
+    if (stateIsAdmin) {
+      setIsAdminMode(true);
+    }
 
     // กรณีล็อกอิน Google จากแอปมือถือ Android (.apk) ที่วิ่งกลับมาที่เว็บหลัก ให้ส่งต่อไปยัง Deep Link ของแอปทันที
     if (
@@ -186,21 +222,43 @@ export default function App() {
     ) {
       const deepLinkUrl = `buddypos://auth/callback#id_token=${encodeURIComponent(idToken)}&state=${encodeURIComponent(oauthState)}`;
       window.location.replace(deepLinkUrl);
-      return;
+      return { isAdminFlow: false };
+    }
+
+    if (oauthError) {
+      console.error("OAuth callback error:", oauthError, oauthErrorDesc);
+      showAppAlert(
+        "เข้าสู่ระบบด้วย Google ไม่สำเร็จ",
+        oauthErrorDesc || oauthError,
+        { type: "error" }
+      );
+      return { isAdminFlow: stateIsAdmin };
     }
 
     if (type === "recovery") {
       setIsResettingPassword(true);
-      handleSelectRole("owner");
+      if (!stateIsAdmin) {
+        handleSelectRole("owner");
+      }
     }
 
     if (idToken) {
       try {
-        let savedNonce = undefined;
+        let savedNonce = stateNonce;
         if (Platform.OS === "web" && typeof window !== "undefined") {
-          savedNonce = localStorage.getItem("buddypos_google_nonce") || undefined;
+          const storedNonce =
+            sessionStorage.getItem("buddypos_google_nonce") ||
+            localStorage.getItem("buddypos_google_nonce") ||
+            undefined;
+          if (storedNonce) savedNonce = storedNonce;
+          sessionStorage.removeItem("buddypos_google_nonce");
           localStorage.removeItem("buddypos_google_nonce");
-          if (localStorage.getItem("buddypos_google_admin") === "1") {
+          if (
+            stateIsAdmin ||
+            sessionStorage.getItem("buddypos_google_admin") === "1" ||
+            localStorage.getItem("buddypos_google_admin") === "1"
+          ) {
+            sessionStorage.removeItem("buddypos_google_admin");
             localStorage.removeItem("buddypos_google_admin");
             setIsAdminMode(true);
           }
@@ -210,9 +268,14 @@ export default function App() {
           token: idToken,
           nonce: savedNonce,
         });
-        if (!error && data?.session) {
+        if (error) {
+          console.error("Sign in with Google ID token error:", error);
+          showAppAlert("เข้าสู่ระบบด้วย Google ไม่สำเร็จ", error.message, {
+            type: "error",
+          });
+        } else if (data?.session) {
           setSession(data.session);
-          if (!selectedRole) handleSelectRole("owner");
+          if (!selectedRole && !stateIsAdmin) handleSelectRole("owner");
         }
       } catch (err) {
         console.error("Sign in with Google ID token error:", err);
@@ -225,7 +288,7 @@ export default function App() {
         });
         if (!error && data.session) {
           setSession(data.session);
-          if (!selectedRole) handleSelectRole("owner");
+          if (!selectedRole && !stateIsAdmin) handleSelectRole("owner");
         }
       } catch (err) {
         console.error("Set session error:", err);
@@ -235,12 +298,14 @@ export default function App() {
         const { data, error } = await supabase.auth.exchangeCodeForSession(authCode);
         if (!error && data.session) {
           setSession(data.session);
-          if (!selectedRole) handleSelectRole("owner");
+          if (!selectedRole && !stateIsAdmin) handleSelectRole("owner");
         }
       } catch (err) {
         console.error("Exchange code error:", err);
       }
     }
+
+    return { isAdminFlow: stateIsAdmin };
   };
 
   useEffect(() => {
@@ -278,21 +343,23 @@ export default function App() {
             setCustomerToken(tokenParam);
           }
 
-          restoredRole = localStorage.getItem(STORAGE_ROLE_KEY);
-          const rawStore = localStorage.getItem(STORAGE_ACTIVE_STORE_KEY);
+          restoredRole = sessionStorage.getItem(STORAGE_ROLE_KEY);
+          const rawStore = sessionStorage.getItem(STORAGE_ACTIVE_STORE_KEY);
           if (rawStore) {
             try {
               restoredStore = JSON.parse(rawStore);
             } catch (e) {
-              localStorage.removeItem(STORAGE_ACTIVE_STORE_KEY);
+              sessionStorage.removeItem(STORAGE_ACTIVE_STORE_KEY);
             }
           }
-          restoredView = localStorage.getItem(STORAGE_DASHBOARD_VIEW_KEY) || "dashboard";
+          restoredView = sessionStorage.getItem(STORAGE_DASHBOARD_VIEW_KEY) || "dashboard";
 
           if (window.location.hash || window.location.search.includes("code=") || window.location.search.includes("type=recovery")) {
-            const wasAdminRedirect = localStorage.getItem("buddypos_google_admin") === "1";
-            await parseAndSetSession(window.location.href);
-            if (isWebAdminPath || wasAdminRedirect) {
+            const wasAdminRedirect =
+              sessionStorage.getItem("buddypos_google_admin") === "1" ||
+              localStorage.getItem("buddypos_google_admin") === "1";
+            const parsedRes = await parseAndSetSession(window.location.href);
+            if (isWebAdminPath || wasAdminRedirect || parsedRes?.isAdminFlow) {
               setIsAdminMode(true);
               window.history.replaceState(null, "", "/admin");
             } else if (modeParam === "admin") {
@@ -343,25 +410,23 @@ export default function App() {
         const { data: { session: currentSession } } = await supabase.auth.getSession();
         setSession(currentSession);
 
-        if (detectedStaffToken) {
-          let staffQuery = supabase
-            .from("restaurants")
-            .select("id, name, image_url, staff_token, status")
-            .eq("staff_token", detectedStaffToken);
-          if (detectedStaffStoreId) {
-            staffQuery = staffQuery.eq("id", detectedStaffStoreId);
-          }
-          const { data: staffRest } = await staffQuery.maybeSingle();
+        if (detectedStaffToken && detectedStaffStoreId) {
+          const { data: verifyRes } = await supabase.rpc("staff_verify_session", {
+            p_restaurant_id: detectedStaffStoreId,
+            p_staff_token: detectedStaffToken,
+            p_staff_account_id: null,
+          });
+          const staffRest = verifyRes?.ok ? verifyRes.restaurant : null;
 
           const resolvedStaffRole = detectedStaffRole || "cashier";
           handleSelectRole(resolvedStaffRole);
-          if (staffRest && staffRest.status !== "suspended") {
+          if (staffRest && staffRest.status !== "suspended" && staffRest.status !== "pending") {
             const staffStorePayload = {
               id: staffRest.id,
               restaurantId: staffRest.id,
               name: staffRest.name || "ร้านค้า BuddyPOS (พนักงาน)",
               image_url: staffRest.image_url || null,
-              staffToken: staffRest.staff_token,
+              staffToken: detectedStaffToken,
               role: "staff",
               staffRole: resolvedStaffRole,
               loginTime: new Date().toISOString(),
@@ -392,7 +457,7 @@ export default function App() {
                   .eq("owner_id", currentSession.user.id)
                   .maybeSingle();
 
-                if (verifiedRest && verifiedRest.status !== "suspended") {
+                if (verifiedRest && verifiedRest.status !== "suspended" && verifiedRest.status !== "pending") {
                   setActiveStore({
                     ...restoredStore,
                     id: verifiedRest.id,
@@ -509,6 +574,7 @@ export default function App() {
       <ErrorBoundary onResetState={() => handleSelectActiveStore(null)}>
         <SafeAreaView style={styles.appContainer} edges={["top", "bottom", "left", "right"]}>
           <StatusBar barStyle="dark-content" backgroundColor="#F6F7F9" translucent={false} />
+          <NetworkStatusBanner />
 
           {/* ส่วนเนื้อหาหลัก */}
           <View style={styles.container}>
@@ -552,7 +618,7 @@ export default function App() {
             ) : !selectedRole ? (
               <RoleSelectScreen
                 onSelectOwner={() => handleSelectRole("owner")}
-                onSelectStaff={() => handleSelectRole("cashier")}
+                onSelectStaff={() => handleSelectRole("staff")}
                 onSelectCashier={() => handleSelectRole("cashier")}
                 onSelectKitchen={() => handleSelectRole("kitchen")}
               />
@@ -588,7 +654,19 @@ export default function App() {
                 session={session}
                 initialView={dashboardView}
                 onViewChange={handleUpdateDashboardView}
+                onStoreUpdated={(updated) => {
+                  handleSelectActiveStore({
+                    ...activeStore,
+                    ...updated,
+                    restaurantName: updated?.name || activeStore?.restaurantName,
+                  });
+                }}
                 onBack={() => {
+                  handleSelectActiveStore(null);
+                }}
+                onLogout={async () => {
+                  await supabase.auth.signOut();
+                  handleSelectRole(null);
                   handleSelectActiveStore(null);
                 }}
               />
@@ -622,6 +700,7 @@ export default function App() {
             )}
           </View>
         </SafeAreaView>
+        <AppDialogHost />
       </ErrorBoundary>
     </SafeAreaProvider>
   );

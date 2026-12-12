@@ -93,7 +93,7 @@ export function generatePromptPayPayload(target, amount) {
 
   const formattedTarget = formatTargetForPayload(cleanTarget);
 
-  const numAmount = parseFloat(amount);
+  const numAmount = Math.round(parseFloat(amount));
   const hasAmount = !isNaN(numAmount) && numAmount > 0;
 
   // Merchant Information Template (Tag 29)
@@ -127,19 +127,20 @@ export function generatePromptPayPayload(target, amount) {
  * @param {number} serviceChargePct - e.g. 10 for 10%
  * @returns {{ subtotal: number, serviceCharge: number, vat: number, grandTotal: number }}
  */
+export function formatBaht(amount) {
+  return Math.round(Number(amount) || 0).toLocaleString();
+}
+
 export function calculateBillBreakdown(subtotalRaw, vatRatePct = 0, serviceChargePct = 0) {
-  const subtotal = Math.max(0, parseFloat(subtotalRaw) || 0);
+  const subtotal = Math.round(Math.max(0, parseFloat(subtotalRaw) || 0));
   const vatRate = Math.max(0, parseFloat(vatRatePct) || 0);
   const serviceRate = Math.max(0, parseFloat(serviceChargePct) || 0);
 
-  // Service charge is typically calculated on subtotal
-  const serviceCharge = serviceRate > 0 ? Math.round(subtotal * (serviceRate / 100) * 100) / 100 : 0;
-
-  // VAT is calculated on (subtotal + service charge)
+  // ปัดเศษเป็นจำนวนเต็ม (บาทถ้วน ไม่มีสตางค์) ด้วย Math.round ให้ตรงกันทั้ง QR, ใบเสร็จ, และรายงานขาย
+  const serviceCharge = serviceRate > 0 ? Math.round(subtotal * (serviceRate / 100)) : 0;
   const taxableAmount = subtotal + serviceCharge;
-  const vat = vatRate > 0 ? Math.round(taxableAmount * (vatRate / 100) * 100) / 100 : 0;
-
-  const grandTotal = Math.round((subtotal + serviceCharge + vat) * 100) / 100;
+  const vat = vatRate > 0 ? Math.round(taxableAmount * (vatRate / 100)) : 0;
+  const grandTotal = Math.round(subtotal + serviceCharge + vat);
 
   return {
     subtotal,
