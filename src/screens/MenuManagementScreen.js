@@ -28,6 +28,7 @@ import OptionGroupsEditor, {
   DEFAULT_STORE_INGREDIENTS,
   applyDefaultCategoryOptionGroups,
   createPresetGroup,
+  normalizeDiningOptionGroups,
 } from '../components/OptionGroupsEditor';
 import StoreOptionGroupsModal, {
   DEFAULT_STORE_OPTION_GROUPS,
@@ -129,7 +130,12 @@ export default function MenuManagementScreen({ store, onBack }) {
         if (!cancelled && isMountedRef.current && raw) {
           const parsed = JSON.parse(raw);
           if (Array.isArray(parsed) && parsed.length > 0) {
-            setAiScannedItems(parsed);
+            setAiScannedItems(
+              parsed.map((it) => ({
+                ...it,
+                option_groups: normalizeDiningOptionGroups(it.option_groups || []),
+              }))
+            );
           }
         }
       } catch (e) {

@@ -83,8 +83,30 @@ export function createPresetGroup(presetKey, storeIngredients = DEFAULT_STORE_IN
   return null;
 }
 
+export function normalizeDiningOptionGroups(existingGroups = []) {
+  if (!Array.isArray(existingGroups)) return [];
+  return existingGroups.map((g) => {
+    if (!g || !Array.isArray(g.choices)) return g;
+    const gName = String(g.name || '');
+    const isDining =
+      g.id === 'grp_dining' ||
+      gName.includes('รูปแบบการทาน') ||
+      g.choices.some((ch) => String(ch?.name || '').trim() === 'ทานนี่');
+    if (!isDining) return g;
+    return {
+      ...g,
+      choices: g.choices.map((ch) => {
+        const n = String(ch?.name || '').trim();
+        if (n === 'ทานนี่') return { ...ch, name: 'ทานที่ร้าน' };
+        if (n === 'กลับบ้าน') return { ...ch, name: 'สั่งกลับบ้าน' };
+        return ch;
+      }),
+    };
+  });
+}
+
 export function applyDefaultCategoryOptionGroups(category, existingGroups = []) {
-  const groups = Array.isArray(existingGroups) ? [...existingGroups] : [];
+  const groups = normalizeDiningOptionGroups(existingGroups);
   const lowerNames = groups.map((g) => String(g?.name || '').toLowerCase());
 
   const hasPortion = lowerNames.some(
