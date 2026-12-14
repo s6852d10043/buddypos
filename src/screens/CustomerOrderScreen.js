@@ -53,8 +53,6 @@ export default function CustomerOrderScreen({ token, onBackToHome }) {
   // สถานะเมื่อบิลของเซสชันนี้ชำระเงินแล้ว (ดีดลิงก์ออกเพื่อป้องกันการสั่งซ้ำและเปิดโต๊ะให้ลูกค้าคนถัดไป)
   const [sessionBillClosed, setSessionBillClosed] = useState(false);
   const [closedOrderDetails, setClosedOrderDetails] = useState(null);
-  const [thankYouCountdown, setThankYouCountdown] = useState(5);
-  const [countdownPaused, setCountdownPaused] = useState(false);
   const [tableNotOpened, setTableNotOpened] = useState(false);
 
   // ระบบสมาชิกตั้งแต่ตอนสแกน QR โต๊ะ (ผูก 1 เบอร์ต่อโต๊ะ/รอบบิล)
@@ -107,30 +105,6 @@ export default function CustomerOrderScreen({ token, onBackToHome }) {
       setMemberPromptVisible(true);
     }
   }, [loading, tableInfo, tableNotOpened, sessionBillClosed, attachedMemberPhone, memberPromptDismissed]);
-
-  // นับถอยหลัง 5 วินาทีบนหน้าขอบคุณหลังชำระเงินเสร็จ (หยุดได้ถ้าลูกค้าอยากดู/เซฟใบเสร็จต่อ)
-  useEffect(() => {
-    const isPaidOrCancelled =
-      sessionBillClosed &&
-      closedOrderDetails?.status !== 'timeout_idle' &&
-      closedOrderDetails?.status !== 'cleared_idle';
-    if (!isPaidOrCancelled || countdownPaused) return;
-
-    const interval = setInterval(() => {
-      setThankYouCountdown((prev) => {
-        if (prev <= 1) {
-          clearInterval(interval);
-          if (onBackToHome) {
-            setTimeout(() => onBackToHome(), 100);
-          }
-          return 0;
-        }
-        return prev - 1;
-      });
-    }, 1000);
-
-    return () => clearInterval(interval);
-  }, [sessionBillClosed, closedOrderDetails?.status, countdownPaused, onBackToHome]);
 
   const buildClosedOrderPayload = (closedRows = []) => {
     const primary =
@@ -221,8 +195,6 @@ export default function CustomerOrderScreen({ token, onBackToHome }) {
   const handleTerminateCustomerSession = (closedOrder) => {
     sessionBillClosedRef.current = true;
     if (!isMountedRef.current) return;
-    setThankYouCountdown(5);
-    setCountdownPaused(false);
     setClosedOrderDetails(closedOrder);
     setSessionBillClosed(true);
     setActiveOrders([]);
@@ -999,7 +971,6 @@ export default function CustomerOrderScreen({ token, onBackToHome }) {
                 <TouchableOpacity
                   style={styles.closedSaveReceiptBtn}
                   onPress={() => {
-                    setCountdownPaused(true);
                     const res = downloadReceiptPngWeb(
                       {
                         ...closedOrderDetails,
@@ -1036,30 +1007,6 @@ export default function CustomerOrderScreen({ token, onBackToHome }) {
               (ไม่สามารถสั่งอาหารจากหน้าจอนี้ได้ หากต้องการใช้งานโต๊ะนี้ กรุณาสแกน QR Code ที่โต๊ะใหม่อีกครั้ง)
             </Text>
           </View>
-
-          {!isIdleClosed && onBackToHome && !countdownPaused && thankYouCountdown > 0 && (
-            <View style={styles.countdownRow}>
-              <View style={styles.countdownPill}>
-                <Icon name="time-outline" size={14} color={colors.primaryDark} />
-                <Text style={styles.countdownPillText}>
-                  จะกลับหน้าหลักใน {thankYouCountdown} วินาที
-                </Text>
-              </View>
-              <TouchableOpacity
-                style={styles.countdownPauseBtn}
-                onPress={() => setCountdownPaused(true)}
-                activeOpacity={0.8}
-              >
-                <Text style={styles.countdownPauseBtnText}>ดูใบเสร็จต่อ</Text>
-              </TouchableOpacity>
-            </View>
-          )}
-
-          {onBackToHome && (
-            <TouchableOpacity style={styles.btnBackHome} onPress={onBackToHome}>
-              <Text style={styles.btnBackHomeText}>กลับหน้าหลักทันที</Text>
-            </TouchableOpacity>
-          )}
         </View>
         </ScrollView>
       </SafeAreaView>
@@ -2228,24 +2175,6 @@ const styles = StyleSheet.create({
     marginTop: 6,
     lineHeight: 16,
   },
-  countdownPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 6,
-    marginTop: 12,
-    paddingHorizontal: 14,
-    paddingVertical: 7,
-    borderRadius: radius.pill,
-    backgroundColor: colors.primarySoft,
-    borderWidth: 1,
-    borderColor: '#A7F3D0',
-  },
-  countdownPillText: {
-    fontSize: 12.5,
-    fontWeight: '700',
-    color: colors.primaryDark,
-  },
   headerMemberPill: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -2418,26 +2347,5 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '700',
     color: colors.primaryDark,
-  },
-  countdownRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
-    marginTop: 12,
-  },
-  countdownPauseBtn: {
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-    borderRadius: radius.pill,
-    backgroundColor: '#FFFFFF',
-    borderWidth: 1,
-    borderColor: colors.border,
-  },
-  countdownPauseBtnText: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: colors.textSecondary,
   },
 });
