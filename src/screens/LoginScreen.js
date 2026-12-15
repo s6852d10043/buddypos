@@ -251,6 +251,19 @@ export default function LoginScreen({ role, onLoginSuccess, onBack }) {
       if (isMountedRef.current) setGoogleLoading(true);
 
       if (Platform.OS === "web") {
+        if (role === "super_admin") {
+          sessionStorage.setItem("buddypos_google_admin", "1");
+          sessionStorage.setItem("buddypos_admin_mode", "1");
+          try {
+            localStorage.setItem("buddypos_google_admin", "1");
+          } catch (e) {}
+        } else {
+          sessionStorage.removeItem("buddypos_google_admin");
+          try {
+            localStorage.removeItem("buddypos_google_admin");
+          } catch (e) {}
+        }
+
         const isOriginSupported =
           window.location.origin === PRODUCTION_WEB_ORIGIN ||
           window.location.origin === "http://localhost:8081";
@@ -264,18 +277,6 @@ export default function LoginScreen({ role, onLoginSuccess, onBack }) {
           try {
             localStorage.setItem("buddypos_google_nonce", rawNonce);
           } catch (e) {}
-
-          if (role === "super_admin") {
-            sessionStorage.setItem("buddypos_google_admin", "1");
-            try {
-              localStorage.setItem("buddypos_google_admin", "1");
-            } catch (e) {}
-          } else {
-            sessionStorage.removeItem("buddypos_google_admin");
-            try {
-              localStorage.removeItem("buddypos_google_admin");
-            } catch (e) {}
-          }
 
           const redirectUri = window.location.origin;
 
@@ -293,9 +294,10 @@ export default function LoginScreen({ role, onLoginSuccess, onBack }) {
           return;
         }
 
+        const lowerPath = (window.location.pathname || "").toLowerCase();
         const isWebAdminPath =
-          window.location.pathname === "/admin" ||
-          window.location.pathname.startsWith("/admin/");
+          lowerPath === "/admin" ||
+          lowerPath.startsWith("/admin/");
         const targetRedirect =
           role === "super_admin"
             ? isWebAdminPath

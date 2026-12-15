@@ -1,5 +1,5 @@
 // App.js
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { View, Text, ActivityIndicator, StyleSheet, Platform, TouchableOpacity, StatusBar } from "react-native";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import AsyncStorage from "@react-native-async-storage/async-storage";
@@ -41,6 +41,7 @@ if (Platform.OS === "web" && typeof document !== "undefined") {
 const STORAGE_ROLE_KEY = "buddypos_role";
 const STORAGE_ACTIVE_STORE_KEY = "buddypos_active_store";
 const STORAGE_DASHBOARD_VIEW_KEY = "buddypos_dashboard_view";
+const STORAGE_ADMIN_MODE_KEY = "buddypos_admin_mode";
 
 class ErrorBoundary extends React.Component {
   state = { hasError: false, error: null };
@@ -128,8 +129,29 @@ export default function App() {
 
   // State สำหรับลูกค้าที่เปิดลิงก์ QR Code ประจำโต๊ะ
   const [customerToken, setCustomerToken] = useState(null);
-  // State สำหรับโหมดแอดมินกลางที่เปิดผ่านลิงก์แยก (?mode=admin เท่านั้น)
+  // State สำหรับโหมดแอดมินกลางที่เปิดผ่านลิงก์แยก (/admin หรือ ?mode=admin) หรือเมื่อบัญชีเป็น super_admin
   const [isAdminMode, setIsAdminMode] = useState(false);
+  const [isProfileSuperAdmin, setIsProfileSuperAdmin] = useState(false);
+  const [resolvedProfileUid, setResolvedProfileUid] = useState(null);
+  const [explicitOwnerMode, setExplicitOwnerMode] = useState(false);
+  const initDoneRef = useRef(false);
+
+  const setAdminModePersisted = (nextVal) => {
+    setIsAdminMode(Boolean(nextVal));
+    try {
+      if (Platform.OS === "web" && typeof window !== "undefined") {
+        if (nextVal) {
+          sessionStorage.setItem(STORAGE_ADMIN_MODE_KEY, "1");
+        } else {
+          sessionStorage.removeItem(STORAGE_ADMIN_MODE_KEY);
+          sessionStorage.removeItem("buddypos_google_admin");
+          localStorage.removeItem("buddypos_google_admin");
+        }
+      }
+    } catch (e) {
+      // ignore storage errors
+    }
+  };
 
   const handleSelectRole = (role) => {
     setSelectedRole(role);
@@ -208,8 +230,25 @@ export default function App() {
         ? oauthState.slice(oauthState.indexOf(".") + 1)
         : undefined;
 
-    if (stateIsAdmin) {
-      setIsAdminMode(true);
+    let storedAdminFlow = false;
+    if (Platform.OS === "web" && typeof window !== "undefined") {
+      try {
+        const lowerPath = (window.location.pathname || "").toLowerCase();
+        const isPathAdmin = lowerPath === "/admin" || lowerPath.startsWith("/admin/");
+        const hasModeAdmin = /[?&]mode=admin(?:&|$)/i.test(window.location.search || "");
+        storedAdminFlow =
+          isPathAdmin ||
+          hasModeAdmin ||
+          sessionStorage.getItem("buddypos_google_admin") === "1" ||
+          localStorage.getItem("buddypos_google_admin") === "1" ||
+          sessionStorage.getItem(STORAGE_ADMIN_MODE_KEY) === "1";
+      } catch (e) {}
+    }
+
+    const isAdminFlow = stateIsAdmin || storedAdminFlow;
+
+    if (isAdminFlow) {
+      setAdminModePersisted(true);
     }
 
     // กรณีล็อกอิน Google จากแอปมือถือ Android (.apk) ที่วิ่งกลับมาที่เว็บหลัก ให้ส่งต่อไปยัง Deep Link ของแอปทันที
@@ -232,12 +271,12 @@ export default function App() {
         oauthErrorDesc || oauthError,
         { type: "error" }
       );
-      return { isAdminFlow: stateIsAdmin };
+      return { isAdminFlow };
     }
 
     if (type === "recovery") {
       setIsResettingPassword(true);
-      if (!stateIsAdmin) {
+      if (!isAdminFlow) {
         handleSelectRole("owner");
       }
     }
@@ -253,14 +292,10 @@ export default function App() {
           if (storedNonce) savedNonce = storedNonce;
           sessionStorage.removeItem("buddypos_google_nonce");
           localStorage.removeItem("buddypos_google_nonce");
-          if (
-            stateIsAdmin ||
-            sessionStorage.getItem("buddypos_google_admin") === "1" ||
-            localStorage.getItem("buddypos_google_admin") === "1"
-          ) {
+          if (isAdminFlow) {
             sessionStorage.removeItem("buddypos_google_admin");
             localStorage.removeItem("buddypos_google_admin");
-            setIsAdminMode(true);
+            setAdminModePersisted(true);
           }
         }
         const { data, error } = await supabase.auth.signInWithIdToken({
@@ -275,7 +310,7 @@ export default function App() {
           });
         } else if (data?.session) {
           setSession(data.session);
-          if (!selectedRole && !stateIsAdmin) handleSelectRole("owner");
+          if (!selectedRole && !isAdminFlow) handleSelectRole("owner");
         }
       } catch (err) {
         console.error("Sign in with Google ID token error:", err);
@@ -288,7 +323,7 @@ export default function App() {
         });
         if (!error && data.session) {
           setSession(data.session);
-          if (!selectedRole && !stateIsAdmin) handleSelectRole("owner");
+          if (!selectedRole && !isAdminFlow) handleSelectRole("owner");
         }
       } catch (err) {
         console.error("Set session error:", err);
@@ -298,14 +333,14 @@ export default function App() {
         const { data, error } = await supabase.auth.exchangeCodeForSession(authCode);
         if (!error && data.session) {
           setSession(data.session);
-          if (!selectedRole && !stateIsAdmin) handleSelectRole("owner");
+          if (!selectedRole && !isAdminFlow) handleSelectRole("owner");
         }
       } catch (err) {
         console.error("Exchange code error:", err);
       }
     }
 
-    return { isAdminFlow: stateIsAdmin };
+    return { isAdminFlow };
   };
 
   useEffect(() => {
@@ -327,11 +362,13 @@ export default function App() {
           const staffRoleParam = urlParams.get("staff_role");
           const tokenParam = urlParams.get("token") || urlParams.get("t");
           const modeParam = urlParams.get("mode");
+          const lowerPath = (window.location.pathname || "").toLowerCase();
           const isWebAdminPath =
-            window.location.pathname === "/admin" ||
-            window.location.pathname.startsWith("/admin/");
-          if (modeParam === "admin" || isWebAdminPath) {
-            setIsAdminMode(true);
+            lowerPath === "/admin" ||
+            lowerPath.startsWith("/admin/");
+          const persistedAdminMode = sessionStorage.getItem(STORAGE_ADMIN_MODE_KEY) === "1";
+          if (modeParam === "admin" || isWebAdminPath || persistedAdminMode) {
+            setAdminModePersisted(true);
           } else if (staffTokenParam) {
             detectedStaffToken = staffTokenParam;
             detectedStaffStoreId = storeIdParam;
@@ -356,14 +393,15 @@ export default function App() {
 
           if (window.location.hash || window.location.search.includes("code=") || window.location.search.includes("type=recovery")) {
             const wasAdminRedirect =
+              persistedAdminMode ||
               sessionStorage.getItem("buddypos_google_admin") === "1" ||
               localStorage.getItem("buddypos_google_admin") === "1";
             const parsedRes = await parseAndSetSession(window.location.href);
             if (isWebAdminPath || wasAdminRedirect || parsedRes?.isAdminFlow) {
-              setIsAdminMode(true);
+              setAdminModePersisted(true);
               window.history.replaceState(null, "", "/admin");
             } else if (modeParam === "admin") {
-              setIsAdminMode(true);
+              setAdminModePersisted(true);
               window.history.replaceState(null, "", `${window.location.pathname}?mode=admin`);
             } else if (!tokenParam) {
               window.history.replaceState(null, "", window.location.pathname);
@@ -384,8 +422,8 @@ export default function App() {
 
         const initialUrl = await Linking.getInitialURL();
         if (initialUrl) {
-          if (Platform.OS === "web" && (/[?&]mode=admin(?:&|$)/.test(initialUrl) || /\/admin(?:\/|\?|$)/.test(initialUrl))) {
-            setIsAdminMode(true);
+          if (Platform.OS === "web" && (/[?&]mode=admin(?:&|$)/i.test(initialUrl) || /\/admin(?:\/|\?|$)/i.test(initialUrl))) {
+            setAdminModePersisted(true);
           }
           const staffMatch = initialUrl.match(/[?&]staff_token=([^&]+)/);
           const storeMatch = initialUrl.match(/[?&](?:store_id|restaurant_id)=([^&]+)/);
@@ -491,6 +529,7 @@ export default function App() {
       } catch (err) {
         console.error("Init auth error:", err);
       } finally {
+        initDoneRef.current = true;
         setLoading(false);
       }
     };
@@ -500,8 +539,8 @@ export default function App() {
     const linkingSubscription = Linking.addEventListener("url", (event) => {
       if (event?.url) {
         parseAndSetSession(event.url);
-        if (/[?&]mode=admin(?:&|$)/.test(event.url)) {
-          setIsAdminMode(true);
+        if (/[?&]mode=admin(?:&|$)/i.test(event.url) || /\/admin(?:\/|\?|$)/i.test(event.url)) {
+          setAdminModePersisted(true);
         }
         const match = event.url.match(/[?&](?:token|t)=([^&]+)/);
         if (match) {
@@ -516,6 +555,8 @@ export default function App() {
         setIsResettingPassword(true);
         handleSelectRole("owner");
       } else if (event === "SIGNED_OUT") {
+        setIsProfileSuperAdmin(false);
+        setExplicitOwnerMode(false);
         setSelectedRole((prevRole) => {
           if (prevRole === "owner") {
             handleSelectActiveStore(null);
@@ -523,7 +564,9 @@ export default function App() {
           return prevRole;
         });
       }
-      setLoading(false);
+      if (initDoneRef.current) {
+        setLoading(false);
+      }
     });
 
     return () => {
@@ -531,6 +574,56 @@ export default function App() {
       subscription.unsubscribe();
     };
   }, []);
+
+  // ตรวจสอบ role จาก public.profiles เมื่อมี session เพื่อพาบัญชี super_admin เข้าสู่หน้า SuperAdminScreen โดยอัตโนมัติ (ไม่เด้งเข้าเจ้าของร้าน)
+  useEffect(() => {
+    let cancelled = false;
+    const uid = session?.user?.id;
+    const isStaffSession =
+      selectedRole === "staff" || selectedRole === "cashier" || selectedRole === "kitchen";
+
+    if (!uid || customerToken || isStaffSession || isResettingPassword) {
+      setIsProfileSuperAdmin(false);
+      setResolvedProfileUid(null);
+      return;
+    }
+
+    const checkUserAdminRole = async () => {
+      try {
+        const { data, error } = await supabase
+          .from("profiles")
+          .select("role")
+          .eq("id", uid)
+          .maybeSingle();
+
+        if (cancelled) return;
+        const isSuperAdmin = !error && data?.role === "super_admin";
+        setIsProfileSuperAdmin(isSuperAdmin);
+
+        if (isSuperAdmin && !explicitOwnerMode) {
+          setAdminModePersisted(true);
+          handleSelectActiveStore(null);
+          if (Platform.OS === "web" && typeof window !== "undefined") {
+            const lowerPath = (window.location.pathname || "").toLowerCase();
+            if (lowerPath !== "/admin" && !lowerPath.startsWith("/admin/")) {
+              try {
+                window.history.replaceState(null, "", "/admin");
+              } catch (e) {}
+            }
+          }
+        }
+      } catch (err) {
+        if (!cancelled) setIsProfileSuperAdmin(false);
+      } finally {
+        if (!cancelled) setResolvedProfileUid(uid);
+      }
+    };
+
+    checkUserAdminRole();
+    return () => {
+      cancelled = true;
+    };
+  }, [session?.user?.id, customerToken, selectedRole, isResettingPassword, explicitOwnerMode]);
 
   // ฟังก์ชันส่งคืน "ชื่อไฟล์หน้าจอ" แบบตรงเป้าหมาย
   const getCurrentScreenFileName = () => {
@@ -558,7 +651,18 @@ export default function App() {
 
   const currentFileName = getCurrentScreenFileName();
 
-  if (loading) {
+  const isStaffRoleSelected =
+    selectedRole === "staff" || selectedRole === "cashier" || selectedRole === "kitchen";
+  const waitingForRoleResolution = Boolean(
+    session?.user?.id &&
+      !isAdminMode &&
+      !customerToken &&
+      !isStaffRoleSelected &&
+      !isResettingPassword &&
+      resolvedProfileUid !== session.user.id
+  );
+
+  if (loading || waitingForRoleResolution) {
     return (
       <SafeAreaProvider>
         <SafeAreaView style={styles.center} edges={["top", "bottom", "left", "right"]}>
@@ -569,6 +673,9 @@ export default function App() {
     );
   }
 
+  const shouldShowAdminPortal =
+    isAdminMode || (isProfileSuperAdmin && !explicitOwnerMode && !customerToken);
+
   return (
     <SafeAreaProvider>
       <ErrorBoundary onResetState={() => handleSelectActiveStore(null)}>
@@ -578,18 +685,23 @@ export default function App() {
 
           {/* ส่วนเนื้อหาหลัก */}
           <View style={styles.container}>
-            {Platform.OS === "web" && isAdminMode ? (
+            {shouldShowAdminPortal ? (
               session && session.user ? (
                 <SuperAdminScreen
                   session={session}
                   onExitAdminMode={() => {
-                    setIsAdminMode(false);
+                    setExplicitOwnerMode(true);
+                    setAdminModePersisted(false);
                     if (Platform.OS === "web" && typeof window !== "undefined") {
                       window.history.replaceState(null, "", "/");
                     }
                   }}
                   onLogout={async () => {
                     await supabase.auth.signOut();
+                    handleSelectRole(null);
+                    handleSelectActiveStore(null);
+                    setIsProfileSuperAdmin(false);
+                    setExplicitOwnerMode(false);
                   }}
                 />
               ) : (

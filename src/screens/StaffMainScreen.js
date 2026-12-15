@@ -15,6 +15,7 @@ import {
   Modal,
   Image,
   Vibration,
+  useWindowDimensions,
 } from 'react-native';
 import QRCode from 'react-native-qrcode-svg';
 import { supabase } from '../lib/supabase';
@@ -90,6 +91,25 @@ const playChimeSound = () => {
 };
 
 export default function StaffMainScreen({ store, onBack }) {
+  const { width: windowWidth, height: windowHeight } = useWindowDimensions();
+  const isMobile = windowWidth < 680;
+  const isCompactMobile = windowWidth < 520;
+  const isNarrowPhone = windowWidth < 380;
+  const isShortScreen = windowHeight < 700;
+
+  // คำนวณขนาดการ์ดเมนูและผังโต๊ะตามความกว้างหน้าจอจริง (รองรับมือถือจอเล็กถึงเดสก์ท็อป)
+  const gridColumns = windowWidth >= 1024 ? 4 : windowWidth >= 680 ? 3 : 2;
+  const menuCardWidth = Math.max(
+    130,
+    Math.floor((Math.max(windowWidth, 300) - 24 - 10 * (gridColumns - 1)) / gridColumns)
+  );
+  const tableGridHPad = isCompactMobile ? 24 : 32;
+  const tableGridGap = isCompactMobile ? 10 : 12;
+  const tableCardWidth = Math.max(
+    130,
+    Math.floor((Math.max(windowWidth, 300) - tableGridHPad - tableGridGap * (gridColumns - 1)) / gridColumns)
+  );
+
   const restaurantId = store?.restaurantId || store?.id;
   const restaurantName = store?.restaurantName || store?.name || 'ร้านค้าของคุณ';
   const staffRole = store?.staffRole === 'kitchen' ? 'kitchen' : 'cashier';
@@ -1538,60 +1558,73 @@ export default function StaffMainScreen({ store, onBack }) {
     <SafeAreaView style={styles.safeArea}>
       <StatusBar barStyle="dark-content" backgroundColor={colors.surface} />
 
-      {/* Top Header */}
-      <View style={styles.header}>
-        <TouchableOpacity style={styles.backBtn} onPress={onBack} activeOpacity={0.7}>
-          <Icon name="chevron-back" size={16} color={colors.textSecondary} />
-          <Text style={styles.backBtnText}>ออกจากร้าน</Text>
-        </TouchableOpacity>
+      {/* Top Header (Responsive: บนมือถือแยกเป็น 2 แถวให้เห็นปุ่มครบไม่ล้นจอ) */}
+      <View style={[styles.header, isMobile && styles.headerMobile]}>
+        <View style={[styles.headerTopRow, !isMobile && { flex: 1 }]}>
+          <TouchableOpacity style={styles.backBtn} onPress={onBack} activeOpacity={0.7}>
+            <Icon name="chevron-back" size={16} color={colors.textSecondary} />
+            <Text style={styles.backBtnText}>ออกจากร้าน</Text>
+          </TouchableOpacity>
 
-        <View style={styles.storeInfoBox}>
-          <Text style={styles.storeTitle} numberOfLines={1}>
-            {restaurantName}
-          </Text>
-          <View style={styles.roleBadge}>
-            <View
-              style={[
-                styles.greenPulseDot,
-                isKitchenRole && { backgroundColor: colors.warning },
-              ]}
-            />
-            <Text
-              style={[
-                styles.roleBadgeText,
-                isKitchenRole && { color: colors.warning },
-              ]}
-            >
-              {isKitchenRole
-                ? 'โหมดพนักงานครัว (Kitchen Staff)'
-                : 'โหมดพนักงานขาย / แคชเชียร์ (Cashier)'}
+          <View style={[styles.storeInfoBox, isMobile && styles.storeInfoBoxMobile]}>
+            <Text style={[styles.storeTitle, isMobile && { maxWidth: '100%' }]} numberOfLines={1}>
+              {restaurantName}
             </Text>
+            <View style={styles.roleBadge}>
+              <View
+                style={[
+                  styles.greenPulseDot,
+                  isKitchenRole && { backgroundColor: colors.warning },
+                ]}
+              />
+              <Text
+                style={[
+                  styles.roleBadgeText,
+                  isKitchenRole && { color: colors.warning },
+                ]}
+                numberOfLines={1}
+              >
+                {isKitchenRole
+                  ? isMobile
+                    ? 'พนักงานครัว'
+                    : 'โหมดพนักงานครัว (Kitchen Staff)'
+                  : isMobile
+                  ? 'แคชเชียร์ / รับออเดอร์'
+                  : 'โหมดพนักงานขาย / แคชเชียร์ (Cashier)'}
+              </Text>
+            </View>
           </View>
         </View>
 
         {/* ปุ่มแชทแอดมิน + เมนูหมด + เสียงแจ้งเตือน */}
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+        <View style={[styles.headerActionsRow, isMobile && styles.headerActionsRowMobile]}>
           <TouchableOpacity
             style={[
               styles.soundBtn,
+              isMobile && styles.soundBtnMobile,
               {
                 backgroundColor: colors.primarySoft,
                 borderColor: colors.primaryBorder,
+                borderWidth: 1,
               },
             ]}
             onPress={() => setSupportChatVisible(true)}
             activeOpacity={0.8}
           >
             <Icon name="chatbubble-ellipses-outline" size={14} color={colors.primaryDark} />
-            <Text style={[styles.soundBtnText, { color: colors.primaryDark }]}>แชทแอดมิน</Text>
+            <Text style={[styles.soundBtnText, { color: colors.primaryDark }]} numberOfLines={1}>
+              แชทแอดมิน
+            </Text>
           </TouchableOpacity>
 
           <TouchableOpacity
             style={[
               styles.soundBtn,
+              isMobile && styles.soundBtnMobile,
               {
                 backgroundColor: colors.warningSoft,
                 borderColor: colors.warningBorder,
+                borderWidth: 1,
               },
             ]}
             onPress={() => {
@@ -1601,11 +1634,18 @@ export default function StaffMainScreen({ store, onBack }) {
             activeOpacity={0.8}
           >
             <Icon name="ban-outline" size={14} color={colors.warning} />
-            <Text style={[styles.soundBtnText, { color: colors.warning }]}>เมนูหมด</Text>
+            <Text style={[styles.soundBtnText, { color: colors.warning }]} numberOfLines={1}>
+              เมนูหมด
+            </Text>
           </TouchableOpacity>
 
           <TouchableOpacity
-            style={[styles.soundBtn, soundEnabled ? styles.soundBtnOn : styles.soundBtnOff]}
+            style={[
+              styles.soundBtn,
+              isMobile && styles.soundBtnMobile,
+              soundEnabled ? styles.soundBtnOn : styles.soundBtnOff,
+              { borderWidth: 1, borderColor: soundEnabled ? colors.primaryBorder : colors.dangerBorder },
+            ]}
             onPress={() => {
               const nextState = !soundEnabled;
               setSoundEnabled(nextState);
@@ -1620,7 +1660,10 @@ export default function StaffMainScreen({ store, onBack }) {
               size={15}
               color={soundEnabled ? colors.primaryDeep : colors.danger}
             />
-            <Text style={[styles.soundBtnText, !soundEnabled && { color: colors.danger }]}>
+            <Text
+              style={[styles.soundBtnText, !soundEnabled && { color: colors.danger }]}
+              numberOfLines={1}
+            >
               {soundEnabled ? 'เตือนเปิด' : 'ปิดเตือน'}
             </Text>
           </TouchableOpacity>
@@ -1673,21 +1716,30 @@ export default function StaffMainScreen({ store, onBack }) {
             style={[styles.tabItem, activeTab === 'kitchen' && styles.tabItemActive]}
             onPress={() => setActiveTab('kitchen')}
           >
-            <Icon
-              name="flame-outline"
-              size={18}
-              color={activeTab === 'kitchen' ? colors.primary : colors.textMuted}
-            />
-            <Text style={[styles.tabLabel, activeTab === 'kitchen' && styles.tabLabelActive]}>
+            <View style={styles.tabIconBadgeRow}>
+              <Icon
+                name="flame-outline"
+                size={18}
+                color={activeTab === 'kitchen' ? colors.primary : colors.textMuted}
+              />
+              {orders.filter((o) => o.status === 'pending' || o.status === 'cooking').length > 0 && (
+                <View style={styles.badgeCountInline}>
+                  <Text style={styles.badgeCountText}>
+                    {orders.filter((o) => o.status === 'pending' || o.status === 'cooking').length}
+                  </Text>
+                </View>
+              )}
+            </View>
+            <Text
+              style={[
+                styles.tabLabel,
+                isNarrowPhone && { fontSize: 11.5 },
+                activeTab === 'kitchen' && styles.tabLabelActive,
+              ]}
+              numberOfLines={1}
+            >
               ห้องครัว (คิวทำอาหาร)
             </Text>
-            {orders.filter((o) => o.status === 'pending' || o.status === 'cooking').length > 0 && (
-              <View style={styles.badgeCount}>
-                <Text style={styles.badgeCountText}>
-                  {orders.filter((o) => o.status === 'pending' || o.status === 'cooking').length}
-                </Text>
-              </View>
-            )}
           </TouchableOpacity>
         )}
 
@@ -1697,31 +1749,49 @@ export default function StaffMainScreen({ store, onBack }) {
               style={[styles.tabItem, activeTab === 'cashier' && styles.tabItemActive]}
               onPress={() => setActiveTab('cashier')}
             >
-              <Icon
-                name="cash-outline"
-                size={18}
-                color={activeTab === 'cashier' ? colors.primary : colors.textMuted}
-              />
-              <Text style={[styles.tabLabel, activeTab === 'cashier' && styles.tabLabelActive]}>
+              <View style={styles.tabIconBadgeRow}>
+                <Icon
+                  name="cash-outline"
+                  size={18}
+                  color={activeTab === 'cashier' ? colors.primary : colors.textMuted}
+                />
+                {cashierTableBills.length > 0 && (
+                  <View style={[styles.badgeCountInline, { backgroundColor: colors.info }]}>
+                    <Text style={styles.badgeCountText}>{cashierTableBills.length}</Text>
+                  </View>
+                )}
+              </View>
+              <Text
+                style={[
+                  styles.tabLabel,
+                  isNarrowPhone && { fontSize: 11.5 },
+                  activeTab === 'cashier' && styles.tabLabelActive,
+                ]}
+                numberOfLines={1}
+              >
                 แคชเชียร์
               </Text>
-              {cashierTableBills.length > 0 && (
-                <View style={[styles.badgeCount, { backgroundColor: colors.info }]}>
-                  <Text style={styles.badgeCountText}>{cashierTableBills.length}</Text>
-                </View>
-              )}
             </TouchableOpacity>
 
             <TouchableOpacity
               style={[styles.tabItem, activeTab === 'take_order' && styles.tabItemActive]}
               onPress={() => setActiveTab('take_order')}
             >
-              <Icon
-                name="create-outline"
-                size={18}
-                color={activeTab === 'take_order' ? colors.primary : colors.textMuted}
-              />
-              <Text style={[styles.tabLabel, activeTab === 'take_order' && styles.tabLabelActive]}>
+              <View style={styles.tabIconBadgeRow}>
+                <Icon
+                  name="create-outline"
+                  size={18}
+                  color={activeTab === 'take_order' ? colors.primary : colors.textMuted}
+                />
+              </View>
+              <Text
+                style={[
+                  styles.tabLabel,
+                  isNarrowPhone && { fontSize: 11.5 },
+                  activeTab === 'take_order' && styles.tabLabelActive,
+                ]}
+                numberOfLines={1}
+              >
                 รับออเดอร์
               </Text>
             </TouchableOpacity>
@@ -1730,12 +1800,21 @@ export default function StaffMainScreen({ store, onBack }) {
               style={[styles.tabItem, activeTab === 'tables' && styles.tabItemActive]}
               onPress={() => setActiveTab('tables')}
             >
-              <Icon
-                name="grid-outline"
-                size={18}
-                color={activeTab === 'tables' ? colors.primary : colors.textMuted}
-              />
-              <Text style={[styles.tabLabel, activeTab === 'tables' && styles.tabLabelActive]}>
+              <View style={styles.tabIconBadgeRow}>
+                <Icon
+                  name="grid-outline"
+                  size={18}
+                  color={activeTab === 'tables' ? colors.primary : colors.textMuted}
+                />
+              </View>
+              <Text
+                style={[
+                  styles.tabLabel,
+                  isNarrowPhone && { fontSize: 11.5 },
+                  activeTab === 'tables' && styles.tabLabelActive,
+                ]}
+                numberOfLines={1}
+              >
                 ผังโต๊ะ
               </Text>
             </TouchableOpacity>
@@ -1754,7 +1833,7 @@ export default function StaffMainScreen({ store, onBack }) {
           {/* TAB 1: ห้องครัว (Kitchen Display KDS) */}
           {/* ========================================================= */}
           {activeTab === 'kitchen' && (
-            <View style={{ flex: 1, padding: 16 }}>
+            <View style={{ flex: 1, padding: isCompactMobile ? 12 : 16 }}>
               {/* ตัวกรองสถานะในครัว (เฉพาะรอทำและกำลังปรุง เมื่อกดยืนยันพร้อมเสิร์ฟจะย้ายไปรอเสิร์ฟที่หน้าแคชเชียร์ทันที) */}
               <View style={styles.filterRow}>
                 {[
@@ -1937,12 +2016,13 @@ export default function StaffMainScreen({ store, onBack }) {
           {/* TAB 2: แคชเชียร์ (แบ่งเป็น 2 ส่วน: 1. รอเสิร์ฟ | 2. คิดเงิน) */}
           {/* ========================================================= */}
           {activeTab === 'cashier' && (
-            <View style={{ flex: 1, padding: 16 }}>
-              {/* แถบปุ่มสลับ 2 ส่วนในหน้าแคชเชียร์: 1. รอเสิร์ฟ | 2. คิดเงิน */}
+            <View style={{ flex: 1, padding: isCompactMobile ? 12 : 16 }}>
+              {/* แถบปุ่มสลับ 3 ส่วนในหน้าแคชเชียร์: รอเสิร์ฟ | คิดเงิน | ประวัติบิล */}
               <View style={styles.cashierSubTabBar}>
                 <TouchableOpacity
                   style={[
                     styles.cashierSubTabBtn,
+                    isCompactMobile && styles.cashierSubTabBtnCompact,
                     cashierSubTab === 'serve' && styles.cashierSubTabBtnActiveServe,
                   ]}
                   onPress={() => setCashierSubTab('serve')}
@@ -1955,16 +2035,19 @@ export default function StaffMainScreen({ store, onBack }) {
                   <Text
                     style={[
                       styles.cashierSubTabText,
+                      isCompactMobile && styles.cashierSubTabTextCompact,
                       cashierSubTab === 'serve' && styles.cashierSubTabTextActive,
                     ]}
+                    numberOfLines={1}
                   >
-                    1. รอเสิร์ฟ ({readyToServeOrders.length})
+                    {isCompactMobile ? `รอเสิร์ฟ (${readyToServeOrders.length})` : `1. รอเสิร์ฟ (${readyToServeOrders.length})`}
                   </Text>
                 </TouchableOpacity>
 
                 <TouchableOpacity
                   style={[
                     styles.cashierSubTabBtn,
+                    isCompactMobile && styles.cashierSubTabBtnCompact,
                     cashierSubTab === 'billing' && styles.cashierSubTabBtnActiveBilling,
                   ]}
                   onPress={() => setCashierSubTab('billing')}
@@ -1977,16 +2060,19 @@ export default function StaffMainScreen({ store, onBack }) {
                   <Text
                     style={[
                       styles.cashierSubTabText,
+                      isCompactMobile && styles.cashierSubTabTextCompact,
                       cashierSubTab === 'billing' && styles.cashierSubTabTextActive,
                     ]}
+                    numberOfLines={1}
                   >
-                    2. คิดเงิน ({cashierTableBills.length})
+                    {isCompactMobile ? `คิดเงิน (${cashierTableBills.length})` : `2. คิดเงิน (${cashierTableBills.length})`}
                   </Text>
                 </TouchableOpacity>
 
                 <TouchableOpacity
                   style={[
                     styles.cashierSubTabBtn,
+                    isCompactMobile && styles.cashierSubTabBtnCompact,
                     cashierSubTab === 'history' && styles.cashierSubTabBtnActiveBilling,
                   ]}
                   onPress={() => {
@@ -2002,10 +2088,12 @@ export default function StaffMainScreen({ store, onBack }) {
                   <Text
                     style={[
                       styles.cashierSubTabText,
+                      isCompactMobile && styles.cashierSubTabTextCompact,
                       cashierSubTab === 'history' && styles.cashierSubTabTextActive,
                     ]}
+                    numberOfLines={1}
                   >
-                    3. ประวัติบิล
+                    {isCompactMobile ? 'ประวัติบิล' : '3. ประวัติบิล'}
                   </Text>
                 </TouchableOpacity>
               </View>
@@ -2075,13 +2163,15 @@ export default function StaffMainScreen({ store, onBack }) {
                           <View style={styles.itemsList}>
                             {(order.order_items || []).map((sub, sIdx) => (
                               <View key={sub.id || sIdx} style={styles.orderItemRow}>
-                                <Text style={styles.orderItemName}>
-                                  • {sub.item_name || (sub.notes ? sub.notes.split(' (')[0] : `เมนู #${sIdx + 1}`)}
-                                </Text>
+                                <View style={{ flex: 1, paddingRight: 8 }}>
+                                  <Text style={styles.orderItemName}>
+                                    • {sub.item_name || (sub.notes ? sub.notes.split(' (')[0] : `เมนู #${sIdx + 1}`)}
+                                  </Text>
+                                  {sub.notes ? (
+                                    <Text style={styles.orderItemNote}>({sub.notes})</Text>
+                                  ) : null}
+                                </View>
                                 <Text style={styles.orderItemQty}>x{sub.quantity}</Text>
-                                {sub.notes && (
-                                  <Text style={styles.orderItemNote}>({sub.notes})</Text>
-                                )}
                               </View>
                             ))}
                           </View>
@@ -2299,8 +2389,8 @@ export default function StaffMainScreen({ store, onBack }) {
               {cashierSubTab === 'history' && (
                 <ScrollView contentContainerStyle={{ paddingBottom: 30 }}>
                   <View style={styles.sectionHeader}>
-                    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-                      <Text style={styles.sectionTitle}>ประวัติบิลล่าสุด (พิมพ์ซ้ำ / คืนเงิน)</Text>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                      <Text style={[styles.sectionTitle, { flexShrink: 1 }]}>ประวัติบิลล่าสุด (พิมพ์ซ้ำ / คืนเงิน)</Text>
                       <TouchableOpacity
                         onPress={fetchPaidBills}
                         style={{
@@ -2580,7 +2670,7 @@ export default function StaffMainScreen({ store, onBack }) {
                     {filteredMenuItems.map((item) => (
                       <TouchableOpacity
                         key={item.id}
-                        style={styles.menuCard}
+                        style={[styles.menuCard, { width: menuCardWidth }]}
                         activeOpacity={0.8}
                         onPress={() => handleAddToCart(item)}
                       >
@@ -2619,8 +2709,8 @@ export default function StaffMainScreen({ store, onBack }) {
                     activeOpacity={0.75}
                     onPress={() => setCartModalVisible(true)}
                   >
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                      <Text style={styles.cartBarTable} numberOfLines={1}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+                      <Text style={[styles.cartBarTable, { flexShrink: 1 }]} numberOfLines={1}>
                         {selectedTableForOrder?.table_number || 'ยังไม่ได้เลือกโต๊ะ'}
                       </Text>
                       <View
@@ -2664,7 +2754,7 @@ export default function StaffMainScreen({ store, onBack }) {
           {/* TAB 4: ผังโต๊ะอาหาร (Tables Overview) */}
           {/* ========================================================= */}
           {activeTab === 'tables' && (
-            <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 30 }}>
+            <ScrollView contentContainerStyle={{ padding: isCompactMobile ? 12 : 16, paddingBottom: 30 }}>
               <View style={styles.tableLegendRow}>
                 <View style={styles.legendItem}>
                   <View style={[styles.legendDot, { backgroundColor: colors.primary }]} />
@@ -2676,7 +2766,7 @@ export default function StaffMainScreen({ store, onBack }) {
                 </View>
               </View>
 
-              <View style={styles.tableGrid}>
+              <View style={[styles.tableGrid, { gap: tableGridGap }]}>
                 {tables.map((table) => {
                   const rawNum = table.table_number ? table.table_number.replace(/\D/g, '') : '';
                   const parsedNum = rawNum ? parseInt(rawNum, 10) : null;
@@ -2688,7 +2778,11 @@ export default function StaffMainScreen({ store, onBack }) {
                   return (
                     <TouchableOpacity
                       key={table.id}
-                      style={[styles.tableBlock, isOccupied ? styles.tableBlockOccupied : styles.tableBlockAvailable]}
+                      style={[
+                        styles.tableBlock,
+                        { width: tableCardWidth, padding: isCompactMobile ? 10 : 14 },
+                        isOccupied ? styles.tableBlockOccupied : styles.tableBlockAvailable,
+                      ]}
                       onPress={() => {
                         setSelectedTableForOrder(table);
                         setActiveTab('take_order');
@@ -2750,12 +2844,13 @@ export default function StaffMainScreen({ store, onBack }) {
                             flexDirection: 'row',
                             alignItems: 'center',
                             justifyContent: 'center',
-                            gap: 5,
+                            gap: 4,
                             marginTop: 8,
-                            paddingHorizontal: 12,
+                            paddingHorizontal: isNarrowPhone ? 8 : 12,
                             paddingVertical: 6,
                             borderRadius: 999,
                             backgroundColor: colors.primary,
+                            maxWidth: '100%',
                             opacity: openingTableId === table.id ? 0.6 : 1,
                           }}
                           onPress={(e) => {
@@ -2768,8 +2863,11 @@ export default function StaffMainScreen({ store, onBack }) {
                           ) : (
                             <>
                               <Icon name="lock-open-outline" size={13} color="#FFFFFF" />
-                              <Text style={{ color: '#FFFFFF', fontSize: 12, fontWeight: '800' }}>
-                                เปิดโต๊ะ (ปลดล็อก QR)
+                              <Text
+                                style={{ color: '#FFFFFF', fontSize: isNarrowPhone ? 11 : 12, fontWeight: '800' }}
+                                numberOfLines={1}
+                              >
+                                {isNarrowPhone ? 'เปิดโต๊ะ (QR)' : 'เปิดโต๊ะ (ปลดล็อก QR)'}
                               </Text>
                             </>
                           )}
@@ -2804,13 +2902,20 @@ export default function StaffMainScreen({ store, onBack }) {
       {/* MODAL 1: ชำระเงินเต็มจำนวน (Full Checkout Modal) */}
       {/* ========================================================= */}
       <Modal visible={!!selectedOrderForPayment} transparent animationType="slide">
-        <View style={styles.modalOverlay}>
-          <View style={styles.modalCard}>
+        <View style={[styles.modalOverlay, isCompactMobile && { padding: 12 }]}>
+          <View style={[styles.modalCard, styles.checkoutModalCard]}>
             <Text style={styles.modalTitle}>รับชำระเงินเต็มจำนวน (เช็กบิล)</Text>
             <Text style={styles.modalSubtitle}>
               {getTableName(selectedOrderForPayment?.table_id)} • ออเดอร์ #
               {(selectedOrderForPayment?.orderIds || [selectedOrderForPayment?.id]).join(', #')}
             </Text>
+
+            <ScrollView
+              style={styles.checkoutModalScroll}
+              contentContainerStyle={{ paddingBottom: 8 }}
+              showsVerticalScrollIndicator={true}
+              keyboardShouldPersistTaps="handled"
+            >
 
             {selectedOrderForPayment?.unservedCount > 0 && (
               <View style={styles.unservedWarningBanner}>
@@ -2994,7 +3099,7 @@ export default function StaffMainScreen({ store, onBack }) {
                             currentCheckoutBreakdown.grandTotal
                           ) || `PROMPTPAY|${restaurantId}|${currentCheckoutBreakdown.grandTotal}`
                         }
-                        size={160}
+                        size={isCompactMobile || isShortScreen ? 136 : 160}
                       />
                     </View>
                     <Text style={styles.qrPromptHint}>
@@ -3068,8 +3173,9 @@ export default function StaffMainScreen({ store, onBack }) {
                 )}
               </View>
             )}
+            </ScrollView>
 
-            <View style={styles.modalActionRow}>
+            <View style={[styles.modalActionRow, styles.checkoutModalFooter]}>
               <TouchableOpacity
                 style={styles.modalCancelBtn}
                 onPress={() => setSelectedOrderForPayment(null)}
@@ -3382,48 +3488,50 @@ export default function StaffMainScreen({ store, onBack }) {
               <Text style={styles.receiptFooterText}>ขอบคุณที่ใช้บริการ</Text>
             </ScrollView>
 
-            <View style={styles.receiptActionRow}>
-              <TouchableOpacity
-                style={styles.receiptPrintBtn}
-                activeOpacity={0.7}
-                disabled={btPrinting}
-                onPress={() => handlePrintThermalReceipt(lastCompletedReceipt)}
-              >
-                {btPrinting ? (
-                  <ActivityIndicator size="small" color={colors.primary} />
-                ) : (
-                  <>
-                    <Icon name={Platform.OS === 'web' ? 'print-outline' : 'bluetooth-outline'} size={17} color={colors.primary} />
-                    <Text style={styles.receiptPrintBtnText}>
-                      {Platform.OS === 'web' ? 'พิมพ์สลิป' : 'พิมพ์ BT'}
-                    </Text>
-                  </>
-                )}
-              </TouchableOpacity>
-
-              {Platform.OS === 'web' && (
+            <View style={[styles.receiptActionRow, isCompactMobile && styles.receiptActionRowCompact]}>
+              <View style={isCompactMobile ? styles.receiptActionTopRow : styles.receiptActionInlineGroup}>
                 <TouchableOpacity
                   style={styles.receiptPrintBtn}
                   activeOpacity={0.7}
-                  onPress={() => handleSaveReceiptImage(lastCompletedReceipt)}
+                  disabled={btPrinting}
+                  onPress={() => handlePrintThermalReceipt(lastCompletedReceipt)}
                 >
-                  <Icon name="image-outline" size={17} color={colors.primaryDark} />
-                  <Text style={styles.receiptPrintBtnText}>บันทึกรูป</Text>
+                  {btPrinting ? (
+                    <ActivityIndicator size="small" color={colors.primary} />
+                  ) : (
+                    <>
+                      <Icon name={Platform.OS === 'web' ? 'print-outline' : 'bluetooth-outline'} size={17} color={colors.primary} />
+                      <Text style={styles.receiptPrintBtnText} numberOfLines={1}>
+                        {Platform.OS === 'web' ? 'พิมพ์สลิป' : 'พิมพ์ BT'}
+                      </Text>
+                    </>
+                  )}
                 </TouchableOpacity>
-              )}
 
-              {Platform.OS !== 'web' && (
-                <TouchableOpacity
-                  style={[styles.receiptPrintBtn, { flex: 0, paddingHorizontal: 12 }]}
-                  activeOpacity={0.7}
-                  onPress={handleOpenBluetoothModal}
-                >
-                  <Icon name="settings-outline" size={18} color={colors.textSecondary} />
-                </TouchableOpacity>
-              )}
+                {Platform.OS === 'web' && (
+                  <TouchableOpacity
+                    style={styles.receiptPrintBtn}
+                    activeOpacity={0.7}
+                    onPress={() => handleSaveReceiptImage(lastCompletedReceipt)}
+                  >
+                    <Icon name="image-outline" size={17} color={colors.primaryDark} />
+                    <Text style={styles.receiptPrintBtnText} numberOfLines={1}>บันทึกรูป</Text>
+                  </TouchableOpacity>
+                )}
+
+                {Platform.OS !== 'web' && (
+                  <TouchableOpacity
+                    style={[styles.receiptPrintBtn, { flex: 0, paddingHorizontal: 12 }]}
+                    activeOpacity={0.7}
+                    onPress={handleOpenBluetoothModal}
+                  >
+                    <Icon name="settings-outline" size={18} color={colors.textSecondary} />
+                  </TouchableOpacity>
+                )}
+              </View>
 
               <TouchableOpacity
-                style={styles.receiptDoneBtn}
+                style={[styles.receiptDoneBtn, isCompactMobile && { flex: 0, width: '100%' }]}
                 activeOpacity={0.7}
                 onPress={() => {
                   setReceiptModalVisible(false);
@@ -4230,11 +4338,36 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    gap: 10,
     paddingHorizontal: spacing.lg,
     paddingVertical: 10,
     backgroundColor: colors.surface,
     borderBottomWidth: 1,
     borderBottomColor: colors.border,
+  },
+  headerMobile: {
+    flexDirection: 'column',
+    alignItems: 'stretch',
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    gap: 8,
+  },
+  headerTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    minWidth: 0,
+  },
+  headerActionsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  headerActionsRowMobile: {
+    width: '100%',
+    justifyContent: 'space-between',
+    gap: 6,
   },
   backBtn: {
     flexDirection: 'row',
@@ -4244,21 +4377,26 @@ const styles = StyleSheet.create({
     paddingRight: 10,
     backgroundColor: colors.surfaceMuted,
     borderRadius: radius.sm,
+    flexShrink: 0,
   },
   backBtnText: { color: colors.textSecondary, fontSize: fontSize.sm, fontWeight: '700', marginLeft: 2 },
-  storeInfoBox: { alignItems: 'center' },
-  storeTitle: { fontSize: 15, fontWeight: '700', color: colors.text, maxWidth: 160 },
-  roleBadge: { flexDirection: 'row', alignItems: 'center', marginTop: 2 },
-  greenPulseDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: colors.primary, marginRight: 4 },
-  roleBadgeText: { fontSize: 10, color: colors.primary, fontWeight: '600' },
-  soundBtn: { flexDirection: 'row', alignItems: 'center', paddingVertical: 6, paddingHorizontal: 10, borderRadius: radius.sm },
+  storeInfoBox: { flex: 1, minWidth: 0, alignItems: 'center' },
+  storeInfoBoxMobile: { alignItems: 'flex-end' },
+  storeTitle: { fontSize: 15, fontWeight: '700', color: colors.text, maxWidth: 200 },
+  roleBadge: { flexDirection: 'row', alignItems: 'center', marginTop: 2, maxWidth: '100%' },
+  greenPulseDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: colors.primary, marginRight: 4, flexShrink: 0 },
+  roleBadgeText: { fontSize: 10.5, color: colors.primary, fontWeight: '600', flexShrink: 1 },
+  soundBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', paddingVertical: 6, paddingHorizontal: 10, borderRadius: radius.sm },
+  soundBtnMobile: { flex: 1, paddingHorizontal: 6, paddingVertical: 7, minWidth: 0 },
   soundBtnOn: { backgroundColor: colors.primarySoft },
   soundBtnOff: { backgroundColor: colors.dangerSoft },
-  soundBtnText: { fontSize: 11, fontWeight: '700', color: colors.primaryDeep, marginLeft: 4 },
+  soundBtnText: { fontSize: 11, fontWeight: '700', color: colors.primaryDeep, marginLeft: 4, flexShrink: 1 },
   newOrderBanner: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     justifyContent: 'space-between',
+    gap: 8,
     backgroundColor: colors.primaryDeep,
     paddingHorizontal: spacing.md,
     paddingVertical: 10,
@@ -4318,11 +4456,27 @@ const styles = StyleSheet.create({
   },
   tabItem: {
     flex: 1,
+    minWidth: 0,
     alignItems: 'center',
     paddingVertical: 10,
+    paddingHorizontal: 4,
     position: 'relative',
     borderBottomWidth: 2,
     borderBottomColor: 'transparent',
+  },
+  tabIconBadgeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 4,
+  },
+  badgeCountInline: {
+    backgroundColor: colors.danger,
+    borderRadius: 10,
+    paddingHorizontal: 5,
+    paddingVertical: 1,
+    minWidth: 18,
+    alignItems: 'center',
   },
   tabItemActive: { borderBottomColor: colors.primary },
   tabLabel: { fontSize: fontSize.sm, color: colors.textMuted, fontWeight: '600', marginTop: 3 },
@@ -4341,7 +4495,7 @@ const styles = StyleSheet.create({
   centerContainer: { flex: 1, justifyContent: 'center', alignItems: 'center', padding: spacing.xl },
   loadingText: { marginTop: 12, color: colors.textMuted, fontSize: fontSize.sm + 1 },
 
-  filterRow: { flexDirection: 'row', gap: 6, marginBottom: 12 },
+  filterRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 12 },
   filterChip: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -4449,11 +4603,19 @@ const styles = StyleSheet.create({
   },
   cashierSubTabBtn: {
     flex: 1,
+    minWidth: 0,
     flexDirection: 'row',
     paddingVertical: 10,
+    paddingHorizontal: 6,
     borderRadius: radius.sm,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  cashierSubTabBtnCompact: {
+    flexDirection: 'column',
+    paddingVertical: 8,
+    paddingHorizontal: 4,
+    gap: 3,
   },
   cashierSubTabBtnActiveServe: {
     backgroundColor: colors.orangeStrong,
@@ -4466,6 +4628,10 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: colors.textSecondary,
     marginLeft: 6,
+  },
+  cashierSubTabTextCompact: {
+    fontSize: 11.5,
+    marginLeft: 0,
   },
   cashierSubTabTextActive: {
     color: colors.textOnPrimary,
@@ -4686,7 +4852,7 @@ const styles = StyleSheet.create({
   btnSubmitOrder: { backgroundColor: colors.primary, paddingVertical: 10, paddingHorizontal: 18, borderRadius: radius.sm },
   btnSubmitOrderText: { color: colors.textOnPrimary, fontSize: fontSize.sm + 1, fontWeight: '700', marginLeft: 6 },
 
-  tableLegendRow: { flexDirection: 'row', gap: 16, marginBottom: 14 },
+  tableLegendRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginBottom: 14 },
   legendItem: { flexDirection: 'row', alignItems: 'center' },
   legendDot: { width: 10, height: 10, borderRadius: 5, marginRight: 6 },
   legendText: { fontSize: fontSize.sm, color: colors.textSecondary },
@@ -4787,7 +4953,21 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     padding: spacing.xl,
   },
-  modalCard: { width: '100%', maxWidth: 380, backgroundColor: colors.surface, borderRadius: radius.lg, padding: spacing.xl },
+  modalCard: { width: '100%', maxWidth: 400, maxHeight: '92%', backgroundColor: colors.surface, borderRadius: radius.lg, padding: spacing.lg },
+  checkoutModalCard: {
+    maxHeight: '92%',
+    paddingBottom: 14,
+  },
+  checkoutModalScroll: {
+    flexGrow: 0,
+    flexShrink: 1,
+  },
+  checkoutModalFooter: {
+    marginTop: 12,
+    paddingTop: 10,
+    borderTopWidth: 1,
+    borderTopColor: colors.border,
+  },
   modalHeaderCenterRow: { flexDirection: 'row', justifyContent: 'center', alignItems: 'center' },
   clearWarnIconWrap: {
     width: 56,
@@ -4810,13 +4990,15 @@ const styles = StyleSheet.create({
   },
   modalAmountLabel: { fontSize: fontSize.sm, color: colors.primaryDark },
   modalAmountVal: { fontSize: 24, fontWeight: '700', color: colors.primary, marginTop: 2 },
-  payMethodToggle: { flexDirection: 'row', gap: 8, marginBottom: 14 },
+  payMethodToggle: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 14 },
   payMethodBtn: {
     flex: 1,
+    minWidth: 130,
     flexDirection: 'row',
     justifyContent: 'center',
     alignItems: 'center',
     paddingVertical: 10,
+    paddingHorizontal: 8,
     borderRadius: radius.sm,
     backgroundColor: colors.surfaceMuted,
   },
@@ -5102,6 +5284,20 @@ const styles = StyleSheet.create({
     borderTopWidth: 1,
     borderTopColor: colors.border,
     paddingTop: spacing.sm,
+  },
+  receiptActionRowCompact: {
+    flexDirection: 'column',
+    gap: 8,
+  },
+  receiptActionTopRow: {
+    flexDirection: 'row',
+    gap: 8,
+    width: '100%',
+  },
+  receiptActionInlineGroup: {
+    flex: 2,
+    flexDirection: 'row',
+    gap: 10,
   },
   receiptPrintBtn: {
     flex: 1,

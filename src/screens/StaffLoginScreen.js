@@ -623,6 +623,11 @@ export default function StaffLoginScreen({ onBack, onStaffLogin, staffRole = 'ca
               </TouchableOpacity>
             </View>
 
+            <ScrollView
+              showsVerticalScrollIndicator={true}
+              keyboardShouldPersistTaps="handled"
+              contentContainerStyle={{ paddingBottom: 4 }}
+            >
             {otpStep === 'request' ? (
               <View style={{ marginTop: 12 }}>
                 <FloatingInput
@@ -748,6 +753,7 @@ export default function StaffLoginScreen({ onBack, onStaffLogin, staffRole = 'ca
                 </View>
               </View>
             )}
+            </ScrollView>
           </View>
         </View>
       </Modal>
@@ -1039,9 +1045,10 @@ const styles = StyleSheet.create({
   otpCard: {
     width: '100%',
     maxWidth: 420,
+    maxHeight: '90%',
     backgroundColor: '#FFFFFF',
     borderRadius: 22,
-    padding: 20,
+    padding: 18,
     ...shadow.raised,
   },
   otpHeader: {
