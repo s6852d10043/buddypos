@@ -847,12 +847,15 @@ export default function MenuManagementScreen({ store, onBack }) {
                   current: finished,
                 }));
               }
+              if (nextIdx < selected.length) {
+                await new Promise((r) => setTimeout(r, 350));
+              }
             }
           }
         };
 
-        const concurrency = Math.min(2, selected.length);
-        await Promise.all(Array.from({ length: concurrency }, () => worker()));
+        // ยิงทีละ 1 รายการพร้อมเว้นช่วงสั้นๆ เพื่อป้องกัน rate-limit และให้ภาพแม่นยำครบทุกเมนู
+        await worker();
       }
 
       const rows = selected.map((it, idx) => ({
@@ -1067,12 +1070,15 @@ export default function MenuManagementScreen({ store, onBack }) {
             if (isMountedRef.current) {
               setAiImageProgress((prev) => ({ ...prev, current: finished }));
             }
+            if (nextIdx < targetItems.length) {
+              await new Promise((r) => setTimeout(r, 350));
+            }
           }
         }
       };
 
-      const concurrency = Math.min(2, targetItems.length);
-      await Promise.all(Array.from({ length: concurrency }, () => worker()));
+      // ยิงทีละ 1 รายการพร้อมเว้นช่วงสั้นๆ เพื่อป้องกัน rate-limit และให้ภาพตรงเมนูครบทุกจาน
+      await worker();
 
       if (isMountedRef.current) {
         setAiImageConfirmVisible(false);
