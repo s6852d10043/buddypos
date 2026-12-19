@@ -33,6 +33,7 @@ import OptionGroupsEditor, {
 import StoreOptionGroupsModal, {
   DEFAULT_STORE_OPTION_GROUPS,
 } from '../components/StoreOptionGroupsModal';
+import Ingredient86Modal, { getMenuIngredientStatus } from '../components/Ingredient86Modal';
 
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024; // จำกัดขนาดรูปไม่เกิน 10 MB
 const CATEGORIES = ['ทั้งหมด', 'อาหารจานหลัก', 'ทานเล่น', 'เครื่องดื่ม', 'ของหวาน', 'อื่น ๆ'];
@@ -87,6 +88,11 @@ export default function MenuManagementScreen({ store, onBack }) {
   // Store Central Option Groups States (คลังตัวเลือกเสริมส่วนกลางของร้าน)
   const [storeOptionGroups, setStoreOptionGroups] = useState(DEFAULT_STORE_OPTION_GROUPS);
   const [optionGroupsModalVisible, setOptionGroupsModalVisible] = useState(false);
+
+  // Shared Out-of-Stock Ingredients (ปิดวัตถุดิบหมดที่ใช้ร่วมกันหลายเมนู)
+  const [disabledIngredients, setDisabledIngredients] = useState([]);
+  const [ingredient86Visible, setIngredient86Visible] = useState(false);
+  const [togglingIngredientName, setTogglingIngredientName] = useState(null);
 
   // Store Central Ingredients States (วัตถุดิบกลางของร้าน)
   const [storeIngredients, setStoreIngredients] = useState(DEFAULT_STORE_INGREDIENTS);
@@ -178,7 +184,7 @@ export default function MenuManagementScreen({ store, onBack }) {
     try {
       const { data, error } = await supabase
         .from('restaurants')
-        .select('store_ingredients, store_option_groups')
+        .select('store_ingredients, store_option_groups, disabled_ingredients')
         .eq('id', restaurantId)
         .maybeSingle();
       if (!error && isMountedRef.current) {
@@ -188,9 +194,39 @@ export default function MenuManagementScreen({ store, onBack }) {
         if (Array.isArray(data?.store_option_groups)) {
           setStoreOptionGroups(data.store_option_groups);
         }
+        setDisabledIngredients(
+          Array.isArray(data?.disabled_ingredients) ? data.disabled_ingredients : []
+        );
       }
     } catch (err) {
       console.warn('Fetch store option groups error:', err);
+    }
+  };
+
+  const handleToggleSharedIngredient = async (ingredientName, isCurrentlyDisabled, alsoToggleNamedMenus) => {
+    if (togglingIngredientName || !ingredientName) return;
+    const nextAvail = Boolean(isCurrentlyDisabled);
+    try {
+      setTogglingIngredientName(ingredientName);
+      const { data, error } = await supabase.rpc('toggle_ingredient_availability', {
+        p_restaurant_id: restaurantId,
+        p_ingredient_name: ingredientName,
+        p_is_available: nextAvail,
+        p_staff_token: null,
+        p_also_toggle_matching_menus: Boolean(alsoToggleNamedMenus),
+      });
+      if (error) throw error;
+      if (!data || !data.ok) {
+        throw new Error(data?.error || 'ไม่สามารถอัปเดตสถานะวัตถุดิบได้');
+      }
+      if (isMountedRef.current && Array.isArray(data.disabled_ingredients)) {
+        setDisabledIngredients(data.disabled_ingredients);
+      }
+      await Promise.all([fetchMenuItems(), fetchStoreIngredients()]);
+    } catch (err) {
+      showNotice('เกิดข้อผิดพลาด', err.message || 'ไม่สามารถอัปเดตสถานะวัตถุดิบได้');
+    } finally {
+      if (isMountedRef.current) setTogglingIngredientName(null);
     }
   };
 
@@ -1161,6 +1197,36 @@ export default function MenuManagementScreen({ store, onBack }) {
             </View>
           </View>
           <View style={styles.headerActionGroup}>
+            <TouchableOpacity
+              style={[
+                styles.ingConfigBtn,
+                disabledIngredients.length > 0 && {
+                  backgroundColor: colors.dangerSoft,
+                  borderColor: colors.dangerBorder,
+                },
+              ]}
+              onPress={() => setIngredient86Visible(true)}
+              activeOpacity={0.85}
+            >
+              <Icon
+                name="ban-outline"
+                size={16}
+                color={disabledIngredients.length > 0 ? colors.danger : colors.warning}
+              />
+              <Text
+                style={[
+                  styles.ingConfigBtnText,
+                  disabledIngredients.length > 0
+                    ? { color: colors.dangerDark }
+                    : { color: colors.warning },
+                ]}
+              >
+                {disabledIngredients.length > 0
+                  ? `วัตถุดิบหมด (${disabledIngredients.length})`
+                  : 'วัตถุดิบหมด'}
+              </Text>
+            </TouchableOpacity>
+
             <TouchableOpacity
               style={styles.ingConfigBtn}
               onPress={() => setOptionGroupsModalVisible(true)}
@@ -2749,6 +2815,17 @@ export default function MenuManagementScreen({ store, onBack }) {
           </View>
         </View>
       </Modal>
+
+      {/* โมดอลปิดวัตถุดิบ / ตัวเลือกหมดชั่วคราวแบบใช้ร่วมกันหลายเมนู */}
+      <Ingredient86Modal
+        visible={ingredient86Visible}
+        onClose={() => setIngredient86Visible(false)}
+        storeOptionGroups={storeOptionGroups}
+        allMenus={menuItems}
+        disabledIngredients={disabledIngredients}
+        togglingName={togglingIngredientName}
+        onToggleIngredient={handleToggleSharedIngredient}
+      />
 
       {/* โมดอลจัดการตัวเลือกเสริมส่วนกลางของร้าน (เพิ่ม/ลบ และเลือกใช้กับหมวดหมู่หรือเมนู) */}
       <StoreOptionGroupsModal

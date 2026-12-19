@@ -25,6 +25,10 @@ import { showAppAlert } from '../components/AppDialogHost';
 import MenuOptionPickerModal from '../components/MenuOptionPickerModal';
 import SupportChatModal from '../components/SupportChatModal';
 import {
+  SharedIngredientToggleList,
+  getMenuIngredientStatus,
+} from '../components/Ingredient86Modal';
+import {
   generatePromptPayPayload,
   formatPromptPayDisplay,
   calculateBillBreakdown,
@@ -131,10 +135,14 @@ export default function StaffMainScreen({ store, onBack }) {
   const [orders, setOrders] = useState([]);
   const [loading, setLoading] = useState(true);
 
-  // โมดอลจัดการเมนูหมด (86) สำหรับพนักงานครัวและแคชเชียร์
+  // โมดอลจัดการเมนูหมด / วัตถุดิบหมด (86) สำหรับพนักงานครัวและแคชเชียร์
   const [menu86ModalVisible, setMenu86ModalVisible] = useState(false);
+  const [menu86Tab, setMenu86Tab] = useState('ingredients'); // 'ingredients' | 'menus'
   const [menu86Search, setMenu86Search] = useState('');
   const [togglingMenuId, setTogglingMenuId] = useState(null);
+  const [storeOptionGroups, setStoreOptionGroups] = useState([]);
+  const [disabledIngredients, setDisabledIngredients] = useState([]);
+  const [togglingIngredientName, setTogglingIngredientName] = useState(null);
 
   // โมดอลยกเลิกรายการอาหารรายจาน (Void Item)
   const [voidItemTarget, setVoidItemTarget] = useState(null);
@@ -402,6 +410,7 @@ export default function StaffMainScreen({ store, onBack }) {
         () => {
           if (!isMountedRef.current) return;
           verifyStaffTokenSession();
+          fetchStoreOptionConfig();
         }
       )
       .subscribe();
@@ -445,7 +454,7 @@ export default function StaffMainScreen({ store, onBack }) {
       if (isMountedRef.current) setLoading(true);
       const isValid = await verifyStaffTokenSession();
       if (!isValid) return;
-      await Promise.all([fetchTables(), fetchMenus(), fetchOrders()]);
+      await Promise.all([fetchTables(), fetchMenus(), fetchOrders(), fetchStoreOptionConfig()]);
     } catch (err) {
       console.error('Initial data error:', err);
     } finally {
@@ -500,6 +509,23 @@ export default function StaffMainScreen({ store, onBack }) {
         setAllMenus([]);
         setMenus([]);
       }
+    }
+  };
+
+  const fetchStoreOptionConfig = async () => {
+    if (!restaurantId) return;
+    try {
+      const { data, error } = await supabase
+        .from('restaurants')
+        .select('store_option_groups, disabled_ingredients')
+        .eq('id', restaurantId)
+        .maybeSingle();
+      if (!error && data && isMountedRef.current) {
+        setStoreOptionGroups(Array.isArray(data.store_option_groups) ? data.store_option_groups : []);
+        setDisabledIngredients(Array.isArray(data.disabled_ingredients) ? data.disabled_ingredients : []);
+      }
+    } catch (err) {
+      console.warn('fetchStoreOptionConfig warning:', err);
     }
   };
 
@@ -1258,6 +1284,35 @@ export default function StaffMainScreen({ store, onBack }) {
     }
   };
 
+  const handleToggleIngredient86 = async (ingredientName, isCurrentlyDisabled, alsoToggleNamedMenus) => {
+    if (togglingIngredientName || !ingredientName) return;
+    const nextAvail = Boolean(isCurrentlyDisabled);
+    try {
+      setTogglingIngredientName(ingredientName);
+      const { data, error } = await supabase.rpc('toggle_ingredient_availability', {
+        p_restaurant_id: restaurantId,
+        p_ingredient_name: ingredientName,
+        p_is_available: nextAvail,
+        p_staff_token: store?.staffToken || '',
+        p_also_toggle_matching_menus: Boolean(alsoToggleNamedMenus),
+      });
+      if (error) throw error;
+      if (!data || !data.ok) {
+        throw new Error(data?.error || 'ไม่สามารถอัปเดตสถานะวัตถุดิบได้');
+      }
+      if (isMountedRef.current && Array.isArray(data.disabled_ingredients)) {
+        setDisabledIngredients(data.disabled_ingredients);
+      }
+      await Promise.all([fetchMenus(), fetchStoreOptionConfig()]);
+    } catch (err) {
+      if (isMountedRef.current) {
+        showNotice('เกิดข้อผิดพลาด', err.message || 'ไม่สามารถอัปเดตสถานะวัตถุดิบได้');
+      }
+    } finally {
+      if (isMountedRef.current) setTogglingIngredientName(null);
+    }
+  };
+
   // -------------------------------------------------------------
   // ระบบรับออเดอร์หน้าร้าน (Take Order)
   // -------------------------------------------------------------
@@ -1635,7 +1690,7 @@ export default function StaffMainScreen({ store, onBack }) {
           >
             <Icon name="ban-outline" size={14} color={colors.warning} />
             <Text style={[styles.soundBtnText, { color: colors.warning }]} numberOfLines={1}>
-              เมนูหมด
+              {disabledIngredients.length > 0 ? `เมนู/วัตถุดิบหมด (${disabledIngredients.length})` : 'เมนู/วัตถุดิบหมด'}
             </Text>
           </TouchableOpacity>
 
@@ -2667,11 +2722,18 @@ export default function StaffMainScreen({ store, onBack }) {
                   </View>
                 ) : (
                   <View style={styles.menuGrid}>
-                    {filteredMenuItems.map((item) => (
+                    {filteredMenuItems.map((item) => {
+                      const ingStatus = getMenuIngredientStatus(item, disabledIngredients);
+                      return (
                       <TouchableOpacity
                         key={item.id}
-                        style={[styles.menuCard, { width: menuCardWidth }]}
+                        style={[
+                          styles.menuCard,
+                          { width: menuCardWidth },
+                          ingStatus.blocked && { opacity: 0.65, borderColor: colors.dangerBorder },
+                        ]}
                         activeOpacity={0.8}
+                        disabled={ingStatus.blocked}
                         onPress={() => handleAddToCart(item)}
                       >
                         {item.image_url ? (
@@ -2686,17 +2748,27 @@ export default function StaffMainScreen({ store, onBack }) {
                             {item.name}
                           </Text>
                           <Text style={styles.menuPrice}>฿{item.price}</Text>
-                          <View style={styles.btnAddMenu}>
-                            <Icon name="add" size={14} color={colors.primary} />
-                            <Text style={styles.btnAddMenuText}>
-                              {Array.isArray(item.option_groups) && item.option_groups.length > 0
-                                ? 'เลือกตัวเลือก'
-                                : 'เพิ่ม'}
-                            </Text>
-                          </View>
+                          {ingStatus.blocked ? (
+                            <View style={[styles.btnAddMenu, { backgroundColor: colors.dangerSoft }]}>
+                              <Icon name="ban-outline" size={13} color={colors.danger} />
+                              <Text style={[styles.btnAddMenuText, { color: colors.danger }]}>
+                                วัตถุดิบหมด
+                              </Text>
+                            </View>
+                          ) : (
+                            <View style={styles.btnAddMenu}>
+                              <Icon name="add" size={14} color={colors.primary} />
+                              <Text style={styles.btnAddMenuText}>
+                                {Array.isArray(item.option_groups) && item.option_groups.length > 0
+                                  ? 'เลือกตัวเลือก'
+                                  : 'เพิ่ม'}
+                              </Text>
+                            </View>
+                          )}
                         </View>
                       </TouchableOpacity>
-                    ))}
+                      );
+                    })}
                   </View>
                 )}
               </ScrollView>
@@ -3891,7 +3963,7 @@ export default function StaffMainScreen({ store, onBack }) {
         </View>
       </Modal>
 
-      {/* Modal จัดการเมนูหมด (86) สำหรับพนักงานครัวและแคชเชียร์ */}
+      {/* Modal จัดการวัตถุดิบหมด & เมนูหมดชั่วคราว (86) สำหรับพนักงานครัวและแคชเชียร์ */}
       <Modal
         visible={menu86ModalVisible}
         transparent
@@ -3904,14 +3976,15 @@ export default function StaffMainScreen({ store, onBack }) {
             backgroundColor: 'rgba(15, 23, 42, 0.5)',
             justifyContent: 'center',
             alignItems: 'center',
-            padding: 16,
+            padding: 14,
           }}
         >
           <View
             style={{
               width: '100%',
-              maxWidth: 480,
-              maxHeight: '85%',
+              maxWidth: 500,
+              height: '85%',
+              maxHeight: 680,
               backgroundColor: colors.surface,
               borderRadius: radius.lg,
               overflow: 'hidden',
@@ -3929,12 +4002,12 @@ export default function StaffMainScreen({ store, onBack }) {
                 borderBottomColor: colors.border,
               }}
             >
-              <View style={{ flex: 1 }}>
+              <View style={{ flex: 1, paddingRight: 8 }}>
                 <Text style={{ fontSize: 16, fontWeight: '800', color: colors.text }}>
-                  จัดการเมนูหมดชั่วคราว (86)
+                  จัดการวัตถุดิบหมด &amp; เมนูหมดชั่วคราว
                 </Text>
                 <Text style={{ fontSize: 12, color: colors.textMuted, marginTop: 2 }}>
-                  กดสลับสถานะเพื่อซ่อน/เปิดเมนูบนหน้าจอลูกค้าทันที
+                  ปิดวัตถุดิบครั้งเดียวมีผลทุกเมนู หรือเลือกปิดเฉพาะรายเมนูได้ทันที
                 </Text>
               </View>
               <TouchableOpacity
@@ -3952,90 +4025,181 @@ export default function StaffMainScreen({ store, onBack }) {
               </TouchableOpacity>
             </View>
 
-            <View style={{ paddingHorizontal: 16, paddingTop: 12 }}>
-              <TextInput
-                value={menu86Search}
-                onChangeText={setMenu86Search}
-                placeholder="ค้นหาชื่อเมนูอาหาร..."
-                placeholderTextColor={colors.textFaint}
+            {/* 2 แท็บชัดเจน: ปิดตามวัตถุดิบที่ใช้ร่วมกัน vs ปิดรายเมนู */}
+            <View
+              style={{
+                flexDirection: 'row',
+                padding: 6,
+                marginHorizontal: 14,
+                marginTop: 12,
+                backgroundColor: colors.surfaceMuted,
+                borderRadius: radius.md,
+                gap: 6,
+              }}
+            >
+              <TouchableOpacity
+                onPress={() => setMenu86Tab('ingredients')}
                 style={{
-                  backgroundColor: colors.bg,
-                  borderWidth: 1,
-                  borderColor: colors.border,
-                  borderRadius: radius.md,
-                  paddingHorizontal: 12,
+                  flex: 1,
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 5,
                   paddingVertical: 9,
-                  fontSize: 14,
-                  color: colors.text,
-                  ...(Platform.OS === 'web' ? { outlineStyle: 'none' } : {}),
+                  borderRadius: radius.sm,
+                  backgroundColor: menu86Tab === 'ingredients' ? colors.primary : 'transparent',
                 }}
-              />
+              >
+                <Icon
+                  name="layers-outline"
+                  size={15}
+                  color={menu86Tab === 'ingredients' ? '#FFFFFF' : colors.textSecondary}
+                />
+                <Text
+                  style={{
+                    fontSize: 13,
+                    fontWeight: '800',
+                    color: menu86Tab === 'ingredients' ? '#FFFFFF' : colors.textSecondary,
+                  }}
+                >
+                  วัตถุดิบหมด{disabledIngredients.length > 0 ? ` (${disabledIngredients.length})` : ''}
+                </Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                onPress={() => setMenu86Tab('menus')}
+                style={{
+                  flex: 1,
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 5,
+                  paddingVertical: 9,
+                  borderRadius: radius.sm,
+                  backgroundColor: menu86Tab === 'menus' ? colors.primary : 'transparent',
+                }}
+              >
+                <Icon
+                  name="restaurant-outline"
+                  size={15}
+                  color={menu86Tab === 'menus' ? '#FFFFFF' : colors.textSecondary}
+                />
+                <Text
+                  style={{
+                    fontSize: 13,
+                    fontWeight: '800',
+                    color: menu86Tab === 'menus' ? '#FFFFFF' : colors.textSecondary,
+                  }}
+                >
+                  รายเมนู ({allMenus.filter((m) => m.is_available === false).length} หมด)
+                </Text>
+              </TouchableOpacity>
             </View>
 
-            <ScrollView contentContainerStyle={{ padding: 16, gap: 8 }}>
-              {allMenus
-                .filter((m) =>
-                  !menu86Search.trim()
-                    ? true
-                    : String(m.name || '')
-                        .toLowerCase()
-                        .includes(menu86Search.trim().toLowerCase())
-                )
-                .map((m) => {
-                  const isAvail = m.is_available !== false;
-                  const busy = togglingMenuId === m.id;
-                  return (
-                    <View
-                      key={m.id}
-                      style={{
-                        flexDirection: 'row',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        gap: 10,
-                        padding: 12,
-                        borderRadius: radius.md,
-                        backgroundColor: isAvail ? colors.bg : colors.dangerSoft,
-                        borderWidth: 1,
-                        borderColor: isAvail ? colors.border : colors.dangerBorder,
-                      }}
-                    >
-                      <View style={{ flex: 1 }}>
-                        <Text
+            {menu86Tab === 'ingredients' ? (
+              <View style={{ flex: 1, paddingHorizontal: 14, paddingTop: 10 }}>
+                <SharedIngredientToggleList
+                  storeOptionGroups={storeOptionGroups}
+                  allMenus={allMenus}
+                  disabledIngredients={disabledIngredients}
+                  togglingName={togglingIngredientName}
+                  onToggleIngredient={handleToggleIngredient86}
+                />
+              </View>
+            ) : (
+              <View style={{ flex: 1 }}>
+                <View style={{ paddingHorizontal: 14, paddingTop: 10 }}>
+                  <TextInput
+                    value={menu86Search}
+                    onChangeText={setMenu86Search}
+                    placeholder="ค้นหาชื่อเมนูอาหาร..."
+                    placeholderTextColor={colors.textFaint}
+                    style={{
+                      backgroundColor: colors.bg,
+                      borderWidth: 1,
+                      borderColor: colors.border,
+                      borderRadius: radius.md,
+                      paddingHorizontal: 12,
+                      paddingVertical: 9,
+                      fontSize: 14,
+                      color: colors.text,
+                      ...(Platform.OS === 'web' ? { outlineStyle: 'none' } : {}),
+                    }}
+                  />
+                </View>
+
+                <ScrollView contentContainerStyle={{ padding: 14, gap: 8 }}>
+                  {allMenus
+                    .filter((m) =>
+                      !menu86Search.trim()
+                        ? true
+                        : String(m.name || '')
+                            .toLowerCase()
+                            .includes(menu86Search.trim().toLowerCase())
+                    )
+                    .map((m) => {
+                      const isAvail = m.is_available !== false;
+                      const busy = togglingMenuId === m.id;
+                      const ingStatus = getMenuIngredientStatus(m, disabledIngredients);
+                      return (
+                        <View
+                          key={m.id}
                           style={{
-                            fontSize: 14,
-                            fontWeight: '700',
-                            color: isAvail ? colors.text : colors.dangerDark,
+                            flexDirection: 'row',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            gap: 10,
+                            padding: 12,
+                            borderRadius: radius.md,
+                            backgroundColor: isAvail ? colors.bg : colors.dangerSoft,
+                            borderWidth: 1,
+                            borderColor: isAvail ? colors.border : colors.dangerBorder,
                           }}
                         >
-                          {m.name}
-                        </Text>
-                        <Text style={{ fontSize: 12, color: colors.textMuted }}>
-                          {m.category || 'ทั่วไป'} • ฿{Number(m.price || 0).toFixed(0)}
-                        </Text>
-                      </View>
-                      <TouchableOpacity
-                        disabled={busy}
-                        onPress={() => handleToggleMenu86(m)}
-                        style={{
-                          paddingHorizontal: 12,
-                          paddingVertical: 7,
-                          borderRadius: 999,
-                          backgroundColor: isAvail ? colors.primary : colors.danger,
-                          opacity: busy ? 0.6 : 1,
-                        }}
-                      >
-                        {busy ? (
-                          <ActivityIndicator size="small" color="#FFFFFF" />
-                        ) : (
-                          <Text style={{ color: '#FFFFFF', fontSize: 12, fontWeight: '800' }}>
-                            {isAvail ? 'มีจำหน่าย' : 'หมดชั่วคราว'}
-                          </Text>
-                        )}
-                      </TouchableOpacity>
-                    </View>
-                  );
-                })}
-            </ScrollView>
+                          <View style={{ flex: 1 }}>
+                            <Text
+                              style={{
+                                fontSize: 14,
+                                fontWeight: '700',
+                                color: isAvail ? colors.text : colors.dangerDark,
+                              }}
+                            >
+                              {m.name}
+                            </Text>
+                            <Text style={{ fontSize: 12, color: colors.textMuted }}>
+                              {m.category || 'ทั่วไป'} • ฿{Number(m.price || 0).toFixed(0)}
+                            </Text>
+                            {ingStatus.disabledNames.length > 0 && (
+                              <Text style={{ fontSize: 11, fontWeight: '700', color: colors.danger, marginTop: 2 }}>
+                                วัตถุดิบหมด: {ingStatus.disabledNames.join(', ')}
+                              </Text>
+                            )}
+                          </View>
+                          <TouchableOpacity
+                            disabled={busy}
+                            onPress={() => handleToggleMenu86(m)}
+                            style={{
+                              paddingHorizontal: 12,
+                              paddingVertical: 7,
+                              borderRadius: 999,
+                              backgroundColor: isAvail ? colors.primary : colors.danger,
+                              opacity: busy ? 0.6 : 1,
+                            }}
+                          >
+                            {busy ? (
+                              <ActivityIndicator size="small" color="#FFFFFF" />
+                            ) : (
+                              <Text style={{ color: '#FFFFFF', fontSize: 12, fontWeight: '800' }}>
+                                {isAvail ? 'มีจำหน่าย' : 'หมดชั่วคราว'}
+                              </Text>
+                            )}
+                          </TouchableOpacity>
+                        </View>
+                      );
+                    })}
+                </ScrollView>
+              </View>
+            )}
           </View>
         </View>
       </Modal>
@@ -4315,6 +4479,7 @@ export default function StaffMainScreen({ store, onBack }) {
       <MenuOptionPickerModal
         visible={!!optionPickerMenu}
         menuItem={optionPickerMenu}
+        disabledIngredients={disabledIngredients}
         onClose={() => setOptionPickerMenu(null)}
         onConfirm={handleConfirmOptionPicker}
       />

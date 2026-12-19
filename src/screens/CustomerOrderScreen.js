@@ -20,6 +20,7 @@ import Icon from '../theme/Icon';
 import { colors, spacing, radius, fontSize, shadow } from '../theme';
 import { showAppAlert } from '../components/AppDialogHost';
 import MenuOptionPickerModal from '../components/MenuOptionPickerModal';
+import { getMenuIngredientStatus } from '../components/Ingredient86Modal';
 import { calculateBillBreakdown, formatBaht, formatPromptPayDisplay } from '../utils/promptpay';
 import { downloadReceiptPngWeb } from '../utils/receiptImage';
 
@@ -28,6 +29,7 @@ export default function CustomerOrderScreen({ token, onBackToHome }) {
   const [tableInfo, setTableInfo] = useState(null);
   const [restaurantName, setRestaurantName] = useState('ร้านอาหาร');
   const [taxConfig, setTaxConfig] = useState({ vatRate: 0, serviceChargeRate: 0 });
+  const [disabledIngredients, setDisabledIngredients] = useState([]);
   const [menuItems, setMenuItems] = useState([]);
 
   // มุมมองแท็บของลูกค้า: 'menu' (สั่งอาหาร) | 'my_order' (รายการที่สั่งไปแล้ว / ติดตามสถานะ)
@@ -321,10 +323,30 @@ export default function CustomerOrderScreen({ token, onBackToHome }) {
       }
     }, 3000);
 
+    const restaurantSub = supabase
+      .channel(`customer-restaurant-${tableInfo.id}`)
+      .on(
+        'postgres_changes',
+        {
+          event: 'UPDATE',
+          schema: 'public',
+          table: 'restaurants',
+          filter: `id=eq.${tableInfo.restaurant_id}`,
+        },
+        (payload) => {
+          if (!isMountedRef.current) return;
+          if (Array.isArray(payload?.new?.disabled_ingredients)) {
+            setDisabledIngredients(payload.new.disabled_ingredients);
+          }
+        }
+      )
+      .subscribe();
+
     return () => {
       supabase.removeChannel(ordersSub);
       supabase.removeChannel(menusSub);
       supabase.removeChannel(tablesSub);
+      supabase.removeChannel(restaurantSub);
       clearInterval(pollTimer);
     };
   }, [tableInfo, sessionBillClosed]);
@@ -365,7 +387,7 @@ export default function CustomerOrderScreen({ token, onBackToHome }) {
       if (tableData.restaurant_id) {
         const { data: restData } = await supabase
           .from('restaurants')
-          .select('name, image_url, status, vat_rate, service_charge_rate')
+          .select('name, image_url, status, vat_rate, service_charge_rate, disabled_ingredients')
           .eq('id', tableData.restaurant_id)
           .maybeSingle();
 
@@ -381,6 +403,9 @@ export default function CustomerOrderScreen({ token, onBackToHome }) {
             vatRate: Number(restData?.vat_rate) || 0,
             serviceChargeRate: Number(restData?.service_charge_rate) || 0,
           });
+          setDisabledIngredients(
+            Array.isArray(restData?.disabled_ingredients) ? restData.disabled_ingredients : []
+          );
         }
       }
 
@@ -1218,8 +1243,16 @@ export default function CustomerOrderScreen({ token, onBackToHome }) {
                         matchingCartLines[matchingCartLines.length - 1].id
                       : item.id;
 
+                  const ingStatus = getMenuIngredientStatus(item, disabledIngredients);
+
                   return (
-                    <View key={item.id} style={styles.menuCard}>
+                    <View
+                      key={item.id}
+                      style={[
+                        styles.menuCard,
+                        ingStatus.blocked && { opacity: 0.65, borderColor: colors.dangerBorder },
+                      ]}
+                    >
                       {item.image_url ? (
                         <Image source={{ uri: item.image_url }} style={styles.menuImg} />
                       ) : (
@@ -1234,7 +1267,19 @@ export default function CustomerOrderScreen({ token, onBackToHome }) {
                         </Text>
                         <Text style={styles.menuPrice}>฿{item.price}</Text>
 
-                        {totalQtyForMenu > 0 ? (
+                        {ingStatus.blocked ? (
+                          <View
+                            style={[
+                              styles.btnAdd,
+                              { backgroundColor: colors.dangerSoft, borderColor: colors.dangerBorder },
+                            ]}
+                          >
+                            <Icon name="ban-outline" size={14} color={colors.danger} />
+                            <Text style={[styles.btnAddText, { color: colors.danger }]}>
+                              วัตถุดิบหมดชั่วคราว
+                            </Text>
+                          </View>
+                        ) : totalQtyForMenu > 0 ? (
                           <View style={styles.qtyControlRow}>
                             <TouchableOpacity
                               style={styles.qtyBtn}
@@ -1619,6 +1664,7 @@ export default function CustomerOrderScreen({ token, onBackToHome }) {
       <MenuOptionPickerModal
         visible={!!optionPickerMenu}
         menuItem={optionPickerMenu}
+        disabledIngredients={disabledIngredients}
         maxQuantity={
           optionPickerMenu
             ? Math.max(

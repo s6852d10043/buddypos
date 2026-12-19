@@ -12,6 +12,7 @@ import {
 import Icon from '../theme/Icon';
 import { colors, radius, shadow } from '../theme';
 import { showAppAlert } from './AppDialogHost';
+import { isChoiceDisabled } from './Ingredient86Modal';
 
 export function buildOptionsKey(menuId, selectedOptions = []) {
   if (!selectedOptions || selectedOptions.length === 0) {
@@ -36,6 +37,7 @@ export default function MenuOptionPickerModal({
   onClose,
   onConfirm,
   maxQuantity = null,
+  disabledIngredients = [],
 }) {
   const optionGroups = useMemo(
     () => (Array.isArray(menuItem?.option_groups) ? menuItem.option_groups : []),
@@ -51,15 +53,27 @@ export default function MenuOptionPickerModal({
     const init = {};
     optionGroups.forEach((grp) => {
       const choices = Array.isArray(grp.choices) ? grp.choices : [];
-      if (grp.type !== 'multiple' && grp.required && choices.length > 0) {
-        init[grp.id] = [choices[0].id];
+      const firstAvail = choices.find((ch) => !isChoiceDisabled(ch, disabledIngredients));
+      if (grp.type !== 'multiple' && grp.required && firstAvail) {
+        init[grp.id] = [firstAvail.id];
       } else {
         init[grp.id] = [];
       }
     });
     setSelections(init);
     setQuantity(1);
-  }, [visible, menuItem, optionGroups]);
+  }, [visible, menuItem, optionGroups, disabledIngredients]);
+
+  const missingRequiredGroup = useMemo(() => {
+    for (const grp of optionGroups) {
+      if (!grp.required) continue;
+      const choices = Array.isArray(grp.choices) ? grp.choices : [];
+      if (choices.length > 0 && choices.every((ch) => isChoiceDisabled(ch, disabledIngredients))) {
+        return grp.name || 'ตัวเลือกหลัก';
+      }
+    }
+    return null;
+  }, [optionGroups, disabledIngredients]);
 
   const selectedOptions = useMemo(() => {
     const list = [];
@@ -67,7 +81,7 @@ export default function MenuOptionPickerModal({
       const pickedIds = selections[grp.id] || [];
       const choices = Array.isArray(grp.choices) ? grp.choices : [];
       choices.forEach((ch) => {
-        if (pickedIds.includes(ch.id)) {
+        if (pickedIds.includes(ch.id) && !isChoiceDisabled(ch, disabledIngredients)) {
           list.push({
             groupId: grp.id,
             groupName: grp.name,
@@ -79,7 +93,7 @@ export default function MenuOptionPickerModal({
       });
     });
     return list;
-  }, [optionGroups, selections]);
+  }, [optionGroups, selections, disabledIngredients]);
 
   const safeMaxQty =
     typeof maxQuantity === 'number' && Number.isFinite(maxQuantity) && maxQuantity > 0
@@ -99,7 +113,9 @@ export default function MenuOptionPickerModal({
     : Math.max(1, quantity);
   const totalPrice = unitPrice * safeQuantity;
 
-  const toggleChoice = (grp, choiceId) => {
+  const toggleChoice = (grp, choice) => {
+    if (isChoiceDisabled(choice, disabledIngredients)) return;
+    const choiceId = choice.id;
     setSelections((prev) => {
       const current = prev[grp.id] || [];
       if (grp.type === 'multiple') {
@@ -117,8 +133,20 @@ export default function MenuOptionPickerModal({
   };
 
   const handleConfirm = () => {
+    if (missingRequiredGroup) {
+      showAppAlert(
+        'วัตถุดิบหมดชั่วคราว',
+        `วัตถุดิบในกลุ่ม "${missingRequiredGroup}" ของเมนูนี้หมดชั่วคราวทั้งหมด กรุณาเลือกเมนูอื่นครับ`
+      );
+      return;
+    }
     for (const grp of optionGroups) {
-      if (grp.required && (!selections[grp.id] || selections[grp.id].length === 0)) {
+      const choices = Array.isArray(grp.choices) ? grp.choices : [];
+      const validPicked = (selections[grp.id] || []).filter((id) => {
+        const found = choices.find((c) => c.id === id);
+        return found && !isChoiceDisabled(found, disabledIngredients);
+      });
+      if (grp.required && validPicked.length === 0) {
         showAppAlert('กรุณาเลือกตัวเลือก', `กรุณาเลือก "${grp.name}" ก่อนเพิ่มลงรายการ`);
         return;
       }
@@ -183,32 +211,45 @@ export default function MenuOptionPickerModal({
 
                   <View style={styles.pillGrid}>
                     {choices.map((ch) => {
-                      const active = picked.includes(ch.id);
+                      const outOfStock = isChoiceDisabled(ch, disabledIngredients);
+                      const active = !outOfStock && picked.includes(ch.id);
                       const delta = Math.max(0, Number(ch.price_delta) || 0);
                       return (
                         <TouchableOpacity
                           key={ch.id}
+                          disabled={outOfStock}
                           style={[
                             styles.pillCard,
                             isTwoOptionSplit && styles.pillCardHalf,
                             active && styles.pillCardActive,
+                            outOfStock && styles.pillCardOut,
                           ]}
-                          onPress={() => toggleChoice(grp, ch.id)}
+                          onPress={() => toggleChoice(grp, ch)}
                           activeOpacity={0.8}
                         >
                           <View style={styles.pillInner}>
-                            {active ? (
+                            {outOfStock ? (
+                              <Icon name="ban-outline" size={15} color={colors.danger} />
+                            ) : active ? (
                               <Icon name="checkmark-circle" size={16} color="#FFFFFF" />
                             ) : isMulti ? (
                               <Icon name="add-circle-outline" size={16} color={colors.textMuted} />
                             ) : null}
                             <Text
-                              style={[styles.pillName, active && styles.pillNameActive]}
+                              style={[
+                                styles.pillName,
+                                active && styles.pillNameActive,
+                                outOfStock && styles.pillNameOut,
+                              ]}
                               numberOfLines={1}
                             >
                               {ch.name}
                             </Text>
-                            {delta > 0 ? (
+                            {outOfStock ? (
+                              <View style={styles.pillOutTag}>
+                                <Text style={styles.pillOutTagText}>หมด</Text>
+                              </View>
+                            ) : delta > 0 ? (
                               <Text style={[styles.pillDelta, active && styles.pillDeltaActive]}>
                                 +฿{delta}
                               </Text>
@@ -223,20 +264,30 @@ export default function MenuOptionPickerModal({
             })}
           </ScrollView>
 
+          {/* แจ้งเตือนเมื่อวัตถุดิบในกลุ่มที่บังคับเลือกหมดทั้งหมด */}
+          {missingRequiredGroup && (
+            <View style={styles.outAllBanner}>
+              <Icon name="alert-circle-outline" size={16} color={colors.danger} />
+              <Text style={styles.outAllBannerText}>
+                วัตถุดิบในกลุ่ม "{missingRequiredGroup}" หมดชั่วคราวทั้งหมด ไม่สามารถสั่งเมนูนี้ได้
+              </Text>
+            </View>
+          )}
+
           {/* Footer */}
           <View style={styles.footer}>
             <View style={styles.qtyRow}>
               <TouchableOpacity
-                style={[styles.qtyBtn, isAtMinQty && styles.qtyBtnDisabled]}
-                disabled={isAtMinQty}
+                style={[styles.qtyBtn, (isAtMinQty || missingRequiredGroup) && styles.qtyBtnDisabled]}
+                disabled={isAtMinQty || Boolean(missingRequiredGroup)}
                 onPress={() => setQuantity((q) => Math.max(1, q - 1))}
               >
                 <Icon name="remove" size={18} color={isAtMinQty ? colors.textFaint : colors.textPrimary} />
               </TouchableOpacity>
               <Text style={styles.qtyText}>{safeQuantity}</Text>
               <TouchableOpacity
-                style={[styles.qtyBtn, isAtMaxQty && styles.qtyBtnDisabled]}
-                disabled={isAtMaxQty}
+                style={[styles.qtyBtn, (isAtMaxQty || missingRequiredGroup) && styles.qtyBtnDisabled]}
+                disabled={isAtMaxQty || Boolean(missingRequiredGroup)}
                 onPress={() =>
                   setQuantity((q) => (safeMaxQty !== null ? Math.min(safeMaxQty, q + 1) : q + 1))
                 }
@@ -245,9 +296,14 @@ export default function MenuOptionPickerModal({
               </TouchableOpacity>
             </View>
 
-            <TouchableOpacity style={styles.confirmBtn} onPress={handleConfirm} activeOpacity={0.85}>
+            <TouchableOpacity
+              style={[styles.confirmBtn, missingRequiredGroup && styles.confirmBtnDisabled]}
+              disabled={Boolean(missingRequiredGroup)}
+              onPress={handleConfirm}
+              activeOpacity={0.85}
+            >
               <Text style={styles.confirmBtnText}>
-                เพิ่มลงรายการ • ฿{totalPrice.toLocaleString()}
+                {missingRequiredGroup ? 'วัตถุดิบหมดชั่วคราว' : `เพิ่มลงรายการ • ฿${totalPrice.toLocaleString()}`}
               </Text>
             </TouchableOpacity>
           </View>
@@ -391,6 +447,11 @@ const styles = StyleSheet.create({
     backgroundColor: colors.primary,
     ...shadow.sm,
   },
+  pillCardOut: {
+    borderColor: colors.dangerBorder,
+    backgroundColor: '#FEF2F2',
+    opacity: 0.78,
+  },
   pillInner: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -404,6 +465,40 @@ const styles = StyleSheet.create({
   },
   pillNameActive: {
     color: '#FFFFFF',
+  },
+  pillNameOut: {
+    color: colors.dangerDark,
+    textDecorationLine: 'line-through',
+  },
+  pillOutTag: {
+    backgroundColor: colors.danger,
+    paddingHorizontal: 6,
+    paddingVertical: 1.5,
+    borderRadius: 6,
+  },
+  pillOutTagText: {
+    fontSize: 10,
+    fontWeight: '800',
+    color: '#FFFFFF',
+  },
+  outAllBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: colors.dangerSoft,
+    borderTopWidth: 1,
+    borderTopColor: colors.dangerBorder,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+  },
+  outAllBannerText: {
+    flex: 1,
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: colors.dangerDark,
+  },
+  confirmBtnDisabled: {
+    backgroundColor: colors.textFaint,
   },
   pillDelta: {
     fontSize: 12.5,
