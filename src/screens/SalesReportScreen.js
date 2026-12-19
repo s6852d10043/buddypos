@@ -65,11 +65,12 @@ function formatThaiDate(dateKey, withWeekday = true) {
   return withWeekday ? `${THAI_WEEKDAYS[dt.getUTCDay()]} ${base}` : base;
 }
 
-function summarizeDayOrders(ordersForDay) {
-  let revenue = 0;
-  let cash = 0;
-  let qr = 0;
-  let totalItems = 0;
+function summarizeDayOrders(ordersForDay = [], archivedRow = null) {
+  let revenue = archivedRow ? Number(archivedRow.total_revenue) || 0 : 0;
+  let cash = archivedRow ? Number(archivedRow.cash_revenue) || 0 : 0;
+  let qr = archivedRow ? Number(archivedRow.promptpay_revenue) || 0 : 0;
+  let totalItems = archivedRow ? Number(archivedRow.item_count) || 0 : 0;
+  const archivedBills = archivedRow ? Number(archivedRow.order_count) || 0 : 0;
   const menuMap = new Map();
 
   for (const ord of ordersForDay) {
@@ -96,7 +97,7 @@ function summarizeDayOrders(ordersForDay) {
     }
   }
 
-  const bills = ordersForDay.length;
+  const bills = ordersForDay.length + archivedBills;
   const aov = bills > 0 ? Math.round(revenue / bills) : 0;
 
   return {
@@ -106,6 +107,8 @@ function summarizeDayOrders(ordersForDay) {
     totalItems,
     cash: Math.round(cash),
     qr: Math.round(qr),
+    hasArchivedSummary: Boolean(archivedRow),
+    archivedBills,
     menus: Array.from(menuMap.values()).map((m) => ({ ...m, rev: Math.round(m.rev) })),
   };
 }
@@ -120,6 +123,7 @@ export default function SalesReportScreen({ store, onBack }) {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [rawOrders, setRawOrders] = useState([]);
+  const [archivedSummaries, setArchivedSummaries] = useState([]);
   const [menuItemsMap, setMenuItemsMap] = useState({});
 
   // โหมดหน้าจอ: 'daily' | 'compare'
@@ -214,12 +218,16 @@ export default function SalesReportScreen({ store, onBack }) {
         return { data: allRows, error: null };
       };
 
-      const [menusRes, ordersRes] = await Promise.all([
+      const [menusRes, ordersRes, archivedRes] = await Promise.all([
         supabase
           .from('menu_items')
           .select('id, name, category')
           .eq('restaurant_id', restaurantId),
         fetchAllPaidOrders(),
+        supabase
+          .from('daily_sales_summaries')
+          .select('*')
+          .eq('restaurant_id', restaurantId),
       ]);
 
       if (!isMountedRef.current) return;
@@ -229,6 +237,9 @@ export default function SalesReportScreen({ store, onBack }) {
         mMap[m.id] = m;
       });
       setMenuItemsMap(mMap);
+      if (!archivedRes?.error && Array.isArray(archivedRes?.data)) {
+        setArchivedSummaries(archivedRes.data);
+      }
 
       if (ordersRes.error) {
         console.warn('Fetch paid orders error:', ordersRes.error);
@@ -324,9 +335,19 @@ export default function SalesReportScreen({ store, onBack }) {
     }
   };
 
+  const archivedByDate = useMemo(() => {
+    const map = {};
+    for (const row of archivedSummaries) {
+      if (row?.sales_date) {
+        map[String(row.sales_date).slice(0, 10)] = row;
+      }
+    }
+    return map;
+  }, [archivedSummaries]);
+
   const dailySummary = useMemo(
-    () => summarizeDayOrders(ordersByDate[selectedDate] || []),
-    [ordersByDate, selectedDate]
+    () => summarizeDayOrders(ordersByDate[selectedDate] || [], archivedByDate[selectedDate] || null),
+    [ordersByDate, archivedByDate, selectedDate]
   );
 
   const sortedDailyMenus = useMemo(() => {
@@ -338,12 +359,12 @@ export default function SalesReportScreen({ store, onBack }) {
   }, [dailySummary.menus, sortDir, sortMetric]);
 
   const compareSummaryA = useMemo(
-    () => summarizeDayOrders(ordersByDate[compareDateA] || []),
-    [ordersByDate, compareDateA]
+    () => summarizeDayOrders(ordersByDate[compareDateA] || [], archivedByDate[compareDateA] || null),
+    [ordersByDate, archivedByDate, compareDateA]
   );
   const compareSummaryB = useMemo(
-    () => summarizeDayOrders(ordersByDate[compareDateB] || []),
-    [ordersByDate, compareDateB]
+    () => summarizeDayOrders(ordersByDate[compareDateB] || [], archivedByDate[compareDateB] || null),
+    [ordersByDate, archivedByDate, compareDateB]
   );
 
   // ปฏิทิน helpers
@@ -383,11 +404,13 @@ export default function SalesReportScreen({ store, onBack }) {
         empty: false,
         day: d,
         iso,
-        hasSales: Boolean(ordersByDate[iso] && ordersByDate[iso].length > 0),
+        hasSales: Boolean(
+          (ordersByDate[iso] && ordersByDate[iso].length > 0) || archivedByDate[iso]
+        ),
       });
     }
     return cells;
-  }, [calYear, calMonth, ordersByDate]);
+  }, [calYear, calMonth, ordersByDate, archivedByDate]);
 
   const activeCalendarKey =
     calendarTarget === 'daily'
@@ -778,10 +801,37 @@ export default function SalesReportScreen({ store, onBack }) {
                   <View style={styles.card}>
                     <View style={styles.cardHeaderRow}>
                       <View style={{ flex: 1 }}>
-                        <Text style={styles.cardTitle}>ประวัติบิลทั้งหมด ({dailyBills.length} บิล)</Text>
-                        <Text style={styles.cardSub}>แตะที่บิลเพื่อดูรายการอาหารและรายละเอียดใบเสร็จ</Text>
+                        <Text style={styles.cardTitle}>
+                          ประวัติบิลทั้งหมด ({dailySummary.bills} บิล)
+                        </Text>
+                        <Text style={styles.cardSub}>
+                          {dailyBills.length > 0
+                            ? 'แตะที่บิลเพื่อดูรายการอาหารและรายละเอียดใบเสร็จ'
+                            : 'แสดงยอดสรุปรายวันที่เก็บรักษาไว้จากระบบสำรองข้อมูล'}
+                        </Text>
                       </View>
                     </View>
+
+                    {dailySummary.hasArchivedSummary && (
+                      <View
+                        style={{
+                          flexDirection: 'row',
+                          alignItems: 'flex-start',
+                          gap: 8,
+                          backgroundColor: '#EFF6FF',
+                          borderWidth: 1,
+                          borderColor: '#BFDBFE',
+                          borderRadius: radius.md,
+                          padding: 12,
+                          marginBottom: dailyBills.length > 0 ? 10 : 0,
+                        }}
+                      >
+                        <Icon name="archive-outline" size={18} color={colors.info} />
+                        <Text style={{ flex: 1, fontSize: 12.5, color: '#1E40AF', lineHeight: 18 }}>
+                          บิลรายจานของวันนี้ ({dailySummary.archivedBills} บิล) เก่ากว่า 6 เดือนและถูกสำรองเป็นไฟล์ CSV ลง Cold Storage แล้ว ระบบยังคงยอดสรุปรายวันไว้ครบถ้วน (ติดต่อแอดมินหากต้องการไฟล์ CSV ย้อนหลัง)
+                        </Text>
+                      </View>
+                    )}
 
                     {dailyBills.map((bill, idx) => {
                       const isCash = bill.payment_method === 'cash';

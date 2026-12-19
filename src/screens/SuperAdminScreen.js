@@ -14,6 +14,7 @@ import {
   Platform,
   Modal,
   Image,
+  Linking,
   useWindowDimensions,
 } from 'react-native';
 import { supabase } from '../lib/supabase';
@@ -33,8 +34,15 @@ export default function SuperAdminScreen({ session, onExitAdminMode, onLogout })
   const [isAuthorized, setIsAuthorized] = useState(false);
   const [loadingData, setLoadingData] = useState(false);
 
-  // แท็บหลัก: 'stores' | 'chat'
+  // แท็บหลัก: 'stores' | 'chat' | 'archive'
   const [activeTab, setActiveTab] = useState('stores');
+
+  // ระบบสำรองและล้างบิลเก่ากว่า 6 เดือน (Data Retention & Archiving)
+  const [archivePreview, setArchivePreview] = useState(null);
+  const [archiveLogs, setArchiveLogs] = useState([]);
+  const [loadingArchive, setLoadingArchive] = useState(false);
+  const [runningArchive, setRunningArchive] = useState(false);
+  const [downloadingLogId, setDownloadingLogId] = useState(null);
 
   // ข้อมูลระบบ
   const [stores, setStores] = useState([]);
@@ -780,6 +788,98 @@ export default function SuperAdminScreen({ session, onExitAdminMode, onLogout })
     [chatThreads]
   );
 
+  // -------------------------------------------------------------
+  // Actions: Data Retention & Bill Archiving (6 เดือน -> CSV Cold Storage + Daily Summary)
+  // -------------------------------------------------------------
+  const fetchArchiveOverview = async () => {
+    try {
+      if (isMountedRef.current) setLoadingArchive(true);
+      const { data, error } = await supabase.functions.invoke('archive-old-bills', {
+        body: { action: 'preview', retentionMonths: 6 },
+      });
+      if (error) throw error;
+      if (data?.ok && isMountedRef.current) {
+        setArchivePreview(data.preview || null);
+        setArchiveLogs(Array.isArray(data.logs) ? data.logs : []);
+      }
+    } catch (err) {
+      console.warn('fetchArchiveOverview warning:', err);
+      if (isMountedRef.current) {
+        showNotice('โหลดข้อมูลสำรองไม่สำเร็จ', err?.message || 'กรุณาลองใหม่อีกครั้ง');
+      }
+    } finally {
+      if (isMountedRef.current) setLoadingArchive(false);
+    }
+  };
+
+  const handleRunArchive6Months = () => {
+    if (runningArchive) return;
+    const count = Number(archivePreview?.eligible_order_count || 0);
+    if (count <= 0) {
+      showNotice(
+        'ยังไม่มีบิลเก่ากว่า 6 เดือน',
+        'ขณะนี้ไม่มีบิลที่ปิดยอดแล้วและมีอายุเกิน 6 เดือนให้สำรองและล้างออกครับ'
+      );
+      return;
+    }
+
+    confirmAction(
+      'ยืนยันสำรอง CSV และล้างบิลเก่ากว่า 6 เดือน',
+      `ระบบจะส่งออกบิลเก่ากว่า 6 เดือนจำนวน ${count.toLocaleString()} บิล (${Number(archivePreview?.eligible_item_count || 0).toLocaleString()} รายการย่อย) เป็นไฟล์ CSV เก็บสำรองใน Cold Storage ก่อน จากนั้นจึงยุบข้อมูลเก็บไว้เฉพาะ "ยอดสรุปรายวัน" เพื่อประหยัดพื้นที่ฐานข้อมูล ยืนยันดำเนินการต่อใช่หรือไม่?`,
+      async () => {
+        try {
+          if (isMountedRef.current) setRunningArchive(true);
+          const { data, error } = await supabase.functions.invoke('archive-old-bills', {
+            body: { action: 'run_archive', retentionMonths: 6 },
+          });
+          if (error) throw error;
+          if (!data?.ok) {
+            throw new Error(data?.error || 'ไม่สามารถสำรองและล้างบิลเก่าได้');
+          }
+          await Promise.all([fetchArchiveOverview(), fetchAllPlatformData()]);
+          showNotice(
+            'สำรองข้อมูลสำเร็จ',
+            data.message || 'ส่งออกไฟล์ CSV ลง Cold Storage และเก็บยอดสรุปรายวันเรียบร้อยแล้ว'
+          );
+        } catch (err) {
+          showNotice('เกิดข้อผิดพลาด', err?.message || 'ไม่สามารถสำรองข้อมูลได้');
+        } finally {
+          if (isMountedRef.current) setRunningArchive(false);
+        }
+      },
+      { confirmLabel: 'สำรอง CSV & ล้างบิลเก่า', tone: 'warning' }
+    );
+  };
+
+  const handleDownloadArchiveCsv = async (log) => {
+    if (!log?.id || downloadingLogId) return;
+    try {
+      setDownloadingLogId(log.id);
+      const { data, error } = await supabase.functions.invoke('archive-old-bills', {
+        body: { action: 'download', logId: log.id },
+      });
+      if (error) throw error;
+      if (!data?.ok || !data?.signedUrl) {
+        throw new Error(data?.error || 'ไม่สามารถสร้างลิงก์ดาวน์โหลด CSV ได้');
+      }
+      if (Platform.OS === 'web' && typeof window !== 'undefined') {
+        const a = document.createElement('a');
+        a.href = data.signedUrl;
+        a.download = data.fileName || 'buddypos_archive.csv';
+        a.target = '_blank';
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+      } else {
+        await Linking.openURL(data.signedUrl);
+      }
+    } catch (err) {
+      showNotice('ดาวน์โหลดไม่สำเร็จ', err?.message || 'ไม่สามารถดาวน์โหลดไฟล์ CSV ได้');
+    } finally {
+      if (isMountedRef.current) setDownloadingLogId(null);
+    }
+  };
+
   const filteredChatThreads = useMemo(() => {
     const q = chatSearchQuery.trim().toLowerCase();
     return chatThreads.filter((t) => {
@@ -1008,8 +1108,8 @@ export default function SuperAdminScreen({ session, onExitAdminMode, onLogout })
       </View>
 
       <ScrollView contentContainerStyle={[styles.container, isMobile && styles.containerMobile]}>
-        {/* แถบสลับแท็บหลัก: จัดการร้านค้า vs กล่องแชทเจ้าของร้านและพนักงาน */}
-        <View style={styles.mainTabBar}>
+        {/* แถบสลับแท็บหลัก: จัดการร้านค้า | กล่องแชท | สำรองบิล 6 เดือน */}
+        <View style={[styles.mainTabBar, isMobile && { flexWrap: 'wrap' }]}>
           <TouchableOpacity
             style={[styles.mainTabBtn, activeTab === 'stores' && styles.mainTabBtnActive]}
             onPress={() => setActiveTab('stores')}
@@ -1049,9 +1149,312 @@ export default function SuperAdminScreen({ session, onExitAdminMode, onLogout })
               </View>
             )}
           </TouchableOpacity>
+
+          <TouchableOpacity
+            style={[styles.mainTabBtn, activeTab === 'archive' && styles.mainTabBtnActive]}
+            onPress={() => {
+              setActiveTab('archive');
+              fetchArchiveOverview();
+            }}
+            activeOpacity={0.85}
+          >
+            <Icon
+              name="archive-outline"
+              size={16}
+              color={activeTab === 'archive' ? '#FFFFFF' : colors.textSecondary}
+            />
+            <Text style={[styles.mainTabText, activeTab === 'archive' && styles.mainTabTextActive]}>
+              สำรองบิล 6 เดือน
+            </Text>
+          </TouchableOpacity>
         </View>
 
-        {activeTab === 'chat' ? (
+        {activeTab === 'archive' ? (
+          <View style={{ gap: 14 }}>
+            {/* นโยบายจัดเก็บข้อมูล */}
+            <View
+              style={{
+                backgroundColor: '#FFFFFF',
+                borderRadius: radius.lg,
+                borderWidth: 1,
+                borderColor: colors.border,
+                padding: 18,
+                gap: 12,
+                ...shadow.card,
+              }}
+            >
+              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 }}>
+                  <View
+                    style={{
+                      width: 42,
+                      height: 42,
+                      borderRadius: 12,
+                      backgroundColor: colors.primarySoft,
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                    }}
+                  >
+                    <Icon name="archive-outline" size={22} color={colors.primaryDark} />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={{ fontSize: 16.5, fontWeight: '800', color: colors.text }}>
+                      Data Retention &amp; Archiving (นโยบายเก็บรายละเอียดบิล 6 เดือน)
+                    </Text>
+                    <Text style={{ fontSize: 12.5, color: colors.textMuted, marginTop: 2 }}>
+                      ส่งออกบิลที่เก่ากว่า 6 เดือนเป็นไฟล์ CSV เก็บใน Cold Storage (Private Bucket) และคงไว้เฉพาะยอดสรุปรายวันในตาราง daily_sales_summaries
+                    </Text>
+                  </View>
+                </View>
+
+                <TouchableOpacity
+                  onPress={fetchArchiveOverview}
+                  disabled={loadingArchive || runningArchive}
+                  style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 6,
+                    paddingHorizontal: 12,
+                    paddingVertical: 8,
+                    borderRadius: radius.md,
+                    backgroundColor: colors.surfaceMuted,
+                    borderWidth: 1,
+                    borderColor: colors.border,
+                  }}
+                >
+                  <Icon name="refresh-outline" size={15} color={colors.textSecondary} />
+                  <Text style={{ fontSize: 12.5, fontWeight: '700', color: colors.textSecondary }}>
+                    ตรวจสอบใหม่
+                  </Text>
+                </TouchableOpacity>
+              </View>
+
+              {loadingArchive ? (
+                <View style={{ paddingVertical: 24, alignItems: 'center' }}>
+                  <ActivityIndicator size="large" color={colors.primary} />
+                  <Text style={{ marginTop: 8, fontSize: 13, color: colors.textMuted }}>
+                    กำลังตรวจสอบบิลที่เก่ากว่า 6 เดือน...
+                  </Text>
+                </View>
+              ) : (
+                <>
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10 }}>
+                    <View
+                      style={{
+                        flex: 1,
+                        minWidth: 155,
+                        backgroundColor: '#FFFBEB',
+                        borderWidth: 1,
+                        borderColor: '#FDE68A',
+                        borderRadius: radius.md,
+                        padding: 14,
+                      }}
+                    >
+                      <Text style={{ fontSize: 12, fontWeight: '700', color: '#B45309' }}>
+                        บิลเก่ากว่า 6 เดือน (รอสำรอง)
+                      </Text>
+                      <Text style={{ fontSize: 22, fontWeight: '800', color: '#92400E', marginTop: 4 }}>
+                        {Number(archivePreview?.eligible_order_count || 0).toLocaleString()} บิล
+                      </Text>
+                      <Text style={{ fontSize: 11.5, color: '#B45309', marginTop: 2 }}>
+                        รายการอาหารย่อย {Number(archivePreview?.eligible_item_count || 0).toLocaleString()} แถว
+                      </Text>
+                    </View>
+
+                    <View
+                      style={{
+                        flex: 1,
+                        minWidth: 155,
+                        backgroundColor: '#F0FDF4',
+                        borderWidth: 1,
+                        borderColor: '#BBF7D0',
+                        borderRadius: radius.md,
+                        padding: 14,
+                      }}
+                    >
+                      <Text style={{ fontSize: 12, fontWeight: '700', color: '#047857' }}>
+                        ยอดสรุปรายวันที่เก็บรักษาไว้
+                      </Text>
+                      <Text style={{ fontSize: 22, fontWeight: '800', color: '#065F46', marginTop: 4 }}>
+                        {Number(archivePreview?.existing_summary_days || 0).toLocaleString()} วัน
+                      </Text>
+                      <Text style={{ fontSize: 11.5, color: '#047857', marginTop: 2 }}>
+                        ยอดสะสม ฿{Math.round(Number(archivePreview?.existing_summary_revenue || 0)).toLocaleString()}
+                      </Text>
+                    </View>
+
+                    <View
+                      style={{
+                        flex: 1,
+                        minWidth: 155,
+                        backgroundColor: '#EFF6FF',
+                        borderWidth: 1,
+                        borderColor: '#BFDBFE',
+                        borderRadius: radius.md,
+                        padding: 14,
+                      }}
+                    >
+                      <Text style={{ fontSize: 12, fontWeight: '700', color: '#1D4ED8' }}>
+                        วันตัดรอบ 6 เดือน (Cutoff)
+                      </Text>
+                      <Text style={{ fontSize: 18, fontWeight: '800', color: '#1E3A8A', marginTop: 6 }}>
+                        ก่อน {archivePreview?.cutoff_date || '-'}
+                      </Text>
+                      <Text style={{ fontSize: 11.5, color: '#1D4ED8', marginTop: 4 }}>
+                        ไฟล์สำรองทั้งหมด {archiveLogs.length} ไฟล์
+                      </Text>
+                    </View>
+                  </View>
+
+                  <TouchableOpacity
+                    onPress={handleRunArchive6Months}
+                    disabled={runningArchive || Number(archivePreview?.eligible_order_count || 0) === 0}
+                    style={{
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      gap: 8,
+                      paddingVertical: 13,
+                      paddingHorizontal: 18,
+                      borderRadius: radius.md,
+                      backgroundColor:
+                        Number(archivePreview?.eligible_order_count || 0) > 0
+                          ? colors.primary
+                          : colors.surfaceMuted,
+                      opacity: runningArchive ? 0.65 : 1,
+                    }}
+                    activeOpacity={0.85}
+                  >
+                    {runningArchive ? (
+                      <ActivityIndicator size="small" color="#FFFFFF" />
+                    ) : (
+                      <Icon
+                        name="cloud-upload-outline"
+                        size={18}
+                        color={
+                          Number(archivePreview?.eligible_order_count || 0) > 0
+                            ? '#FFFFFF'
+                            : colors.textMuted
+                        }
+                      />
+                    )}
+                    <Text
+                      style={{
+                        fontSize: 14,
+                        fontWeight: '800',
+                        color:
+                          Number(archivePreview?.eligible_order_count || 0) > 0
+                            ? '#FFFFFF'
+                            : colors.textMuted,
+                      }}
+                    >
+                      {runningArchive
+                        ? 'กำลังส่งออก CSV และยุบยอดสรุปรายวัน...'
+                        : Number(archivePreview?.eligible_order_count || 0) > 0
+                        ? `สำรองเป็น CSV และล้างบิลเก่ากว่า 6 เดือน (${Number(archivePreview?.eligible_order_count || 0).toLocaleString()} บิล)`
+                        : 'ยังไม่มีบิลเก่ากว่า 6 เดือนที่ต้องสำรอง (ฐานข้อมูลสะอาดอยู่แล้ว)'}
+                    </Text>
+                  </TouchableOpacity>
+                </>
+              )}
+            </View>
+
+            {/* ประวัติไฟล์สำรอง CSV ใน Cold Storage */}
+            <View
+              style={{
+                backgroundColor: '#FFFFFF',
+                borderRadius: radius.lg,
+                borderWidth: 1,
+                borderColor: colors.border,
+                padding: 18,
+                gap: 10,
+                ...shadow.card,
+              }}
+            >
+              <Text style={{ fontSize: 15.5, fontWeight: '800', color: colors.text }}>
+                ประวัติไฟล์สำรอง CSV ใน Cold Storage (bill-archives)
+              </Text>
+              <Text style={{ fontSize: 12, color: colors.textMuted }}>
+                ไฟล์สำรองเก็บใน Private Bucket สามารถกดดาวน์โหลดเปิดด้วย Excel เพื่อตรวจสอบย้อนหลังได้ตลอดเวลา
+              </Text>
+
+              {archiveLogs.length === 0 ? (
+                <View style={{ paddingVertical: 24, alignItems: 'center' }}>
+                  <Icon name="folder-open-outline" size={32} color={colors.textFaint} />
+                  <Text style={{ marginTop: 8, fontSize: 13.5, fontWeight: '700', color: colors.textSecondary }}>
+                    ยังไม่มีไฟล์สำรองใน Cold Storage
+                  </Text>
+                  <Text style={{ marginTop: 2, fontSize: 12, color: colors.textMuted, textAlign: 'center' }}>
+                    เมื่อมีบิลอายุเกิน 6 เดือนและกดสำรอง ไฟล์ CSV จะปรากฏที่นี่พร้อมปุ่มดาวน์โหลด
+                  </Text>
+                </View>
+              ) : (
+                archiveLogs.map((log) => {
+                  const sizeKb = Math.max(1, Math.round((Number(log.csv_size_bytes) || 0) / 1024));
+                  const isDl = downloadingLogId === log.id;
+                  return (
+                    <View
+                      key={log.id}
+                      style={{
+                        flexDirection: 'row',
+                        flexWrap: 'wrap',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 10,
+                        padding: 12,
+                        borderRadius: radius.md,
+                        backgroundColor: colors.bg,
+                        borderWidth: 1,
+                        borderColor: colors.border,
+                      }}
+                    >
+                      <View style={{ flex: 1, minWidth: 200 }}>
+                        <Text style={{ fontSize: 13.5, fontWeight: '800', color: colors.text }}>
+                          {log.store_name || 'ทุกร้านค้า'} • ตัดรอบก่อน {log.cutoff_date}
+                        </Text>
+                        <Text style={{ fontSize: 12, color: colors.textSecondary, marginTop: 2 }}>
+                          สำรอง {Number(log.archived_order_count || 0).toLocaleString()} บิล (
+                          {Number(log.archived_item_count || 0).toLocaleString()} รายการ) • สรุปรายวัน{' '}
+                          {Number(log.summarized_days || 0)} วัน • ยอดรวม ฿
+                          {Math.round(Number(log.total_archived_revenue || 0)).toLocaleString()}
+                        </Text>
+                        <Text style={{ fontSize: 11, color: colors.textMuted, marginTop: 2 }}>
+                          สร้างเมื่อ {formatChatTimeShort(log.created_at)} • ขนาดไฟล์ {sizeKb} KB
+                        </Text>
+                      </View>
+                      <TouchableOpacity
+                        disabled={Boolean(downloadingLogId)}
+                        onPress={() => handleDownloadArchiveCsv(log)}
+                        style={{
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          gap: 6,
+                          paddingHorizontal: 14,
+                          paddingVertical: 9,
+                          borderRadius: radius.md,
+                          backgroundColor: colors.primarySoft,
+                          borderWidth: 1,
+                          borderColor: colors.primaryBorder,
+                        }}
+                      >
+                        {isDl ? (
+                          <ActivityIndicator size="small" color={colors.primaryDark} />
+                        ) : (
+                          <>
+                            <Icon name="download-outline" size={15} color={colors.primaryDark} />
+                            <Text style={{ fontSize: 12.5, fontWeight: '800', color: colors.primaryDark }}>
+                              ดาวน์โหลด CSV
+                            </Text>
+                          </>
+                        )}
+                      </TouchableOpacity>
+                    </View>
+                  );
+                })
+              )}
+            </View>
+          </View>
+        ) : activeTab === 'chat' ? (
           <View style={styles.chatWorkspace}>
             {/* แถบค้นหา + ตัวกรองบทบาท */}
             <View style={[styles.toolbarRow, isMobile && { flexDirection: 'column', alignItems: 'stretch', gap: 8, marginBottom: 12 }]}>
